@@ -12,6 +12,13 @@
 --   routing working as intended, not something this view needs
 --   to handle.
 --
+--   First 6 months only (Step S4): production batches now hold
+--   24 months, but this view keeps today's meaning so Power BI
+--   totals do not jump. The month position is ranked within the
+--   batch, so batches written before the horizon column existed
+--   (6 months, horizon NULL) pass through unchanged. All 24
+--   months are in dbo.vw_forecast_output_detail.
+--
 -- Consumers:
 --   - Power BI (Daylight Dashboards 3.7.pbix), table
 --     "Forecast Qty (Prophet)", shown alongside the BDM
@@ -25,6 +32,22 @@
 -- ============================================================
 
 CREATE OR ALTER VIEW dbo.vw_forecast_output_latest AS
+WITH latest AS (
+    SELECT
+        item_code,
+        family,
+        year_month,
+        yhat,
+        yhat_lower,
+        yhat_upper,
+        model,
+        run_kind,
+        run_date,
+        DENSE_RANK() OVER (ORDER BY year_month) AS month_position
+    FROM dbo.forecast_output
+    WHERE run_date = (SELECT MAX(run_date) FROM dbo.forecast_output)
+      AND model IN ('Prophet', 'Naive-3mo', 'Naive-12mo')
+)
 SELECT
     item_code,
     family,
@@ -35,7 +58,6 @@ SELECT
     model,
     run_kind,
     run_date
-FROM dbo.forecast_output
-WHERE run_date = (SELECT MAX(run_date) FROM dbo.forecast_output)
-  AND model IN ('Prophet', 'Naive-3mo', 'Naive-12mo');
+FROM latest
+WHERE month_position <= 6;
 GO

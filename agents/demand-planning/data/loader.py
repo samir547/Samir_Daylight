@@ -42,7 +42,7 @@ _SUCCESSOR_REQUIRED_COLS = [
 _EXPECTED_OUTPUT_COLUMNS = {
     "forecast_output": [
         "item_code", "family", "year_month", "yhat", "yhat_lower", "yhat_upper",
-        "model", "run_kind", "run_date",
+        "model", "run_kind", "run_date", "horizon", "is_unvalidated",
     ],
     "forecast_accuracy": [
         "item_code", "family", "model", "mae", "rmse", "mape_pct",
@@ -338,7 +338,7 @@ def write_outputs(forecast_df: pd.DataFrame, metrics_df: pd.DataFrame) -> None:
             out["run_date"] = run_date
             keep = [c for c in ["item_code", "family", "year_month",
                                 "yhat", "yhat_lower", "yhat_upper", "model", "run_kind",
-                                "run_date"]
+                                "run_date", "horizon", "is_unvalidated"]
                     if c in out.columns]
             out[keep].to_sql("forecast_output", conn, if_exists="append", index=False)
             logger.info("Wrote %s rows to dbo.forecast_output (run_date=%s)",

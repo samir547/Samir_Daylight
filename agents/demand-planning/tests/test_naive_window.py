@@ -50,7 +50,7 @@ def forecast(*pairs: tuple[pd.DataFrame, str]) -> pd.DataFrame:
 def test_declining_lumpy_item_gets_the_mean_of_its_last_six_closed_months():
     """Months without a sale count as zero; the open month (999) is left out."""
     rows = forecast((DECLINING, route(DECLINING)))
-    assert len(rows) == 6
+    assert len(rows) == 24
     assert rows["yhat"].eq(6.0).all()          # 36 / 6. Three months would give 2.0
 
 

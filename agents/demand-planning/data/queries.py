@@ -138,7 +138,9 @@ CREATE TABLE dbo.forecast_output (
     yhat_upper  DECIMAL(12, 2),
     model       NVARCHAR(20),
     run_kind    NVARCHAR(20),
-    run_date    DATETIME2
+    run_date    DATETIME2,
+    horizon     INT,
+    is_unvalidated BIT NOT NULL DEFAULT 0
 )
 """
 

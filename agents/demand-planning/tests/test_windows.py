@@ -15,14 +15,14 @@ def test_development_window_keeps_its_offsets():
 def test_production_window_trains_to_the_anchor():
     assert propose("2026-09", production=True) == {
         "TRAIN_END": "2026-09", "TEST_START": "2026-10", "TEST_END": "2026-09",
-        "FORECAST_START": "2026-10", "FORECAST_END": "2027-03",
+        "FORECAST_START": "2026-10", "FORECAST_END": "2028-09",
     }
 
 
 def test_both_modes_forecast_the_same_months():
     dev, prod = propose("2026-12"), propose("2026-12", production=True)
     assert (dev["FORECAST_START"], dev["FORECAST_END"]) == ("2027-01", "2027-06")
-    assert (prod["FORECAST_START"], prod["FORECAST_END"]) == ("2027-01", "2027-06")
+    assert (prod["FORECAST_START"], prod["FORECAST_END"]) == ("2027-01", "2028-12")
 
 
 def test_production_test_window_is_empty():
@@ -70,5 +70,5 @@ def test_naive_route_gives_no_test_rows_in_production():
     test_df, forecast_df = naive_model.run_naive_forecasts(pooled, routing)
 
     assert test_df.empty
-    assert len(forecast_df) == 6
+    assert len(forecast_df) == 24
     assert forecast_df["yhat"].eq(12.0).all()

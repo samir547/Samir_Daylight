@@ -66,7 +66,8 @@ def propose(anchor: str, production: bool = False) -> dict[str, str]:
 
     `production=False` is the development layout (train to anchor-6, test window
     anchor-5..anchor). `production=True` trains to the anchor with an empty test
-    window; see config.OFFSETS_PRODUCTION. Both forecast anchor+1..anchor+6.
+    window; see config.OFFSETS_PRODUCTION. Development forecasts anchor+1..anchor+6,
+    production anchor+1..anchor+24.
     """
     offsets = config.OFFSETS_PRODUCTION if production else OFFSETS_FROM_TEST_END
     return {name: _shift(anchor, off) for name, off in offsets.items()}
