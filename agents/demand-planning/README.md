@@ -23,7 +23,7 @@ by design, and the reason is recorded.
 | **Scope** | Non-Amazon sales (direct / wholesale / distributor channels). **Amazon is excluded** — see [Scope and caveats](#scope-and-caveats). |
 | **Grain / horizon** | One forecast per `item_code` per month, 6 months ahead (BDM is *not* a modelling dimension) |
 | **History used** | Jan 2018 onward, monthly |
-| **Models** | Prophet (Smooth / Erratic demand with ≥ 24 months history) · Naive-3mo and Naive-12mo trailing averages (Lumpy / Intermittent demand) · *Blocked* (no forecast) |
+| **Models** | Prophet (Smooth / Erratic demand with ≥ 24 months history) · Naive-3mo (now a 6-month average) and Naive-12mo trailing averages (Lumpy / Intermittent demand) · *Blocked* (no forecast) |
 | **Latest run** (anchor month 2026-09) | 202 items forecast (Prophet 154 · Naive-3mo 23 · Naive-12mo 25); 64 of 266 routed items blocked (24%) |
 | **Source of truth** | `dbo.forecast_training_data` (rebuilt from `dbo.INVOICES_TEMP` by this repo) |
 | **Destination** | `dbo.forecast_output`, view `dbo.vw_forecast_output_latest` → Power BI; `dbo.forecast_delivered_accuracy` for tracking accuracy. `dbo.forecast_accuracy` is development history only |
@@ -132,7 +132,7 @@ Offline runs (`--cached`) never touch the database.
 | `PROPHET_PARAMS` | `yearly_seasonality=3`, multiplicative, `changepoint_prior_scale=0.05`, `seasonality_prior_scale=10`, `interval_width=0.95` | Each deviation from Prophet defaults is justified with evidence in the file's comments |
 | `CHANGEPOINT_PRIOR_KNOWN_CHANGEOVER` | `0.25` | Looser trend prior for pooled families with a confirmed changeover date |
 | `SB_ADI_THRESHOLD` / `SB_CV2_THRESHOLD` | `1.32` / `0.49` | Standard Syntetos-Boylan cut-offs |
-| `NAIVE_WINDOW_MONTHS` / `NAIVE_BAND_RATIOS` | 3 and 12 / empirical p10–p90 ratios | Naive routes |
+| `NAIVE_WINDOW_MONTHS` / `NAIVE_BAND_RATIOS` | 6 and 12 / empirical p10–p90 ratios | Naive routes. The route labelled `Naive-3mo` averages 6 months |
 | `AMAZON_CHANNELS` | `["Amazon"]` | Channel values excluded from training |
 | `CHANNEL_MISMATCH_*` | ≥ 90% Amazon share, < 60 non-Amazon units/yr, ≥ 300 total units/yr | Items whose demand has migrated to Amazon get no forecast |
 | `BENCHMARK_START` / `BENCHMARK_END` | static default; rolled by `--auto-window` | Window over which the BDM comparison is scored |

@@ -3,7 +3,8 @@ Naive trailing-average modelling for the two Naive routes.
 
 One flat forecast level per FIT KEY: the mean monthly quantity over the last N
 calendar months up to TRAIN_END, broadcast across every month of the forward
-window and across every month of the test window. N is 3 or 12, and which one
+window and across every month of the test window. N is 6 (the route still labelled
+"Naive-3mo") or 12, and which one
 an item gets was decided upstream by `preprocessing/model_routing.py` gate 7 —
 this module only reads the route label off the routing frame and looks its
 window up in `config.NAIVE_WINDOW_MONTHS`.

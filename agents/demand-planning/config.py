@@ -219,9 +219,12 @@ CROSTON_MIN_OCCURRENCES = 10
 # The two windows behind model_routing.NAIVE_SHORT / NAIVE_LONG. Keyed by the
 # route label itself so a route string is the only thing a caller needs to carry
 # — models/naive_model.py looks the window up, it does not re-derive which is
-# which. Both come from analysis/croston_experiment.py Part A'; nothing here
-# re-decides them.
-NAIVE_WINDOW_MONTHS = {"Naive-3mo": 3, "Naive-12mo": 12}
+# which. The 12 comes from analysis/croston_experiment.py Part A'.
+#
+# The "Naive-3mo" route averages SIX months since 2026-12 (requirement N-02; the
+# back-test found 6 not clearly worse than 3). The label still says 3 because
+# dbo.vw_forecast_output_latest and queries.DELIVERED_FORECASTS list model names.
+NAIVE_WINDOW_MONTHS = {"Naive-3mo": 6, "Naive-12mo": 12}
 
 NAIVE_BAND_RATIOS = {"Naive-3mo": (0.13, 2.60), "Naive-12mo": (0.30, 3.48)}
 # Empirical, not modelled: (p10, p90) of actual_monthly_rate / forecast_level
@@ -233,6 +236,8 @@ NAIVE_BAND_RATIOS = {"Naive-3mo": (0.13, 2.60), "Naive-12mo": (0.30, 3.48)}
 # this population, not a data gap to paper over). p10/p90 chosen over
 # p25/p75 (too tight for how volatile this population actually is) and
 # p5/p95 (resting on ~3-4 folds at that tail — not enough to trust).
+# Naive-3mo's pair was measured on the 3-month average and has not been
+# recalibrated for the 6-month one.
 # Naive-12mo's band is the thinner of the two: only 12 of its 22 routed
 # items had standalone fold data at all (the other 10 are pooled families
 # the experiment never tested) — treat this band as the weaker-evidence one
