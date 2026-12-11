@@ -3,7 +3,7 @@ Shell is PowerShell. Give commands in PowerShell syntax. Activate the venv with 
 
 ## Every session
 - One step per session. Begin by reading docs/benjamin-cr/brief.md, decisions.md, requirements.md and ONLY the named step's section in docs/benjamin-cr/steps.md.
-- Decided items in decisions.md are fixed. If you think one is wrong, say so in one line and wait. Never silently contradict one. Items marked PROVISIONAL or OPEN are mine to decide: state a proposed default and wait.
+- Decided items in decisions.md are fixed. If you think one is wrong, say so in one line and wait. Never silently contradict one. Items marked ASSUMED or PROVISIONAL are fixed for building (Benjamin has not confirmed them): build them so they can change in one place (config or a mapping), and list in the report which assumptions the step relied on. Items marked OPEN are mine to decide: state a proposed default and wait.
 - Build steps have two phases. Phase 1, PLAN (max 15 lines): files to touch, approach, the acceptance tests you will write first, any decision you think is wrong. Then STOP until I say "approved". Phase 2, BUILD: tests first, then code, then the full suite.
 - Report (max 10 lines): what changed (files, line counts), test results, unverified items, proposed decisions.md lines, parked items. Then stop. Don't suggest next phases.
 
