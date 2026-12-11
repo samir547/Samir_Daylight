@@ -1,0 +1,15 @@
+# Working rules
+- Shell is PowerShell. Give commands in PowerShell syntax.
+- One step per session. First read docs/benjamin-cr/brief.md, decisions.md, requirements.md (rows named in the task).
+- docs/benjamin-cr/ is untracked. Never git add it. Never edit decisions.md; propose lines for me to paste.
+- Decided items in decisions.md are fixed. If you think one is wrong, say so in one line and wait. Never silently contradict one.
+- Open questions are mine to answer. State a proposed default and wait.
+- Build steps are two phases: PLAN (max 15 lines), wait for "approved", then BUILD.
+- Write the acceptance tests first. They are the contract. Code only what makes them pass.
+- Scope: only the requirement IDs named in the task. Anything else goes in parked.md as one line. No new abstractions, config flags, or files beyond those named in the plan.
+- Size: under ~300 changed non-test lines per step. If the plan exceeds it, propose a split instead of building.
+- If you need to change files outside the planned ones, stop and report.
+- Safety: DB reads (SELECT) are fine. No DB writes, no --write-db, no schema changes unless the task says so. DDL goes in .sql files, never run by app code. dbo.forecast_output is production.
+- Explain results in plain English first, detail second. Say what you did NOT verify.
+- Git: use git add with explicit paths, never git add . No Claude attribution or Co-Authored-By in commits. Check git log -1 before finishing.
+- End every step with: what changed (files, line counts), test results, unverified items, proposed decisions.md lines, parked items. Then stop. Don't suggest next phases.
