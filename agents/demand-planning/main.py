@@ -18,7 +18,7 @@ Usage:
                                     # run_forecast_cycle.sh calls.
     python main.py --production --write-db
                                     # production cycle: train to the latest complete,
-                                    # fully elapsed month, forecast the next six, and
+                                    # fully elapsed month, forecast the next 24, and
                                     # skip the test window, BDM benchmark and metrics.
                                     # What run_forecast_cycle.sh calls.
     python main.py --cached --item A25090 --plots
@@ -352,6 +352,20 @@ def _fmt_ds(frame: pd.DataFrame) -> pd.DataFrame:
     if "ds" in frame.columns:
         frame["ds"] = pd.to_datetime(frame["ds"]).dt.strftime("%Y-%m")
     return frame
+
+
+def add_horizon(forecast_df: pd.DataFrame) -> pd.DataFrame:
+    """Add horizon (months after config.TRAIN_END) and is_unvalidated.
+
+    Counted the same way as evaluation/delivered_accuracy.py counts it, so a row
+    written here and the same row scored later carry the same horizon.
+    """
+    out = forecast_df.copy()
+    sold = pd.to_datetime(out["ds"]).dt.to_period("M")
+    trained = pd.Period(config.TRAIN_END, freq="M")
+    out["horizon"] = [s.ordinal - trained.ordinal for s in sold]
+    out["is_unvalidated"] = out["horizon"] > config.UNVALIDATED_AFTER_HORIZON
+    return out
 
 
 def main() -> int:
@@ -736,6 +750,7 @@ def main() -> int:
         logger.info("Test validation  → %s", path)
 
     if not forecast_df.empty:
+        forecast_df = add_horizon(forecast_df)
         # Name derived from the window, not hard-coded: the constants roll
         # forward (analysis/window_proposal.py) and a file called
         # forecast_may_oct_2026.csv holding some other six months is worse than

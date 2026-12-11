@@ -39,7 +39,8 @@ OFFSETS_FROM_TEST_END = {
 }
 
 # Production windows (`main.py --production`). The models train right up to the
-# anchor and forecast the next six months; there is no held-out test window.
+# anchor and forecast the next 24 months (N-03; development runs stay at six);
+# there is no held-out test window.
 # Accuracy is tracked instead by scoring delivered batches against actuals as
 # they arrive (evaluation/delivered_accuracy.py).
 #
@@ -49,8 +50,13 @@ OFFSETS_FROM_TEST_END = {
 # ">= TEST_START and <= TEST_END" filter selects nothing with no special case.
 OFFSETS_PRODUCTION = {
     "TRAIN_END": 0, "TEST_START": 1, "TEST_END": 0,
-    "FORECAST_START": 1, "FORECAST_END": 6,
+    "FORECAST_START": 1, "FORECAST_END": 24,
 }
+
+# Rows with a horizon (months after the last training month) above this are
+# written with is_unvalidated = 1: months 13-24 cannot be back-tested on the
+# history we have (Q7, ASSUMED). Change it here only.
+UNVALIDATED_AFTER_HORIZON = 12
 
 
 def shift_month(ym: str, months: int) -> str:
