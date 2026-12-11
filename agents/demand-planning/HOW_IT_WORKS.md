@@ -292,8 +292,8 @@ Each model predicts the test and forward windows in one call; negative values ar
 clipped to zero. Fitting is about half a second per series.
 
 **Naive routes** — one flat level per series: the mean monthly quantity over the
-last 3 or 12 calendar months to `TRAIN_END`, zeros included, applied to every
-test and forward month. The band is `level × (0.13, 2.60)` for Naive-3mo and
+last 6 (`Naive-3mo`, which keeps its old label) or 12 calendar months to
+`TRAIN_END`, zeros included, applied to every test and forward month. The band is `level × (0.13, 2.60)` for Naive-3mo and
 `level × (0.30, 3.48)` for Naive-12mo — the empirical p10/p90 of
 actual ÷ forecast across this population's cross-validation folds. **It is not a
 prediction interval** and is not comparable to Prophet's. Naive-12mo's band rests
@@ -367,7 +367,9 @@ of Croston-type models was mostly "react faster to recent months", which a
 
 Re-run inside trend subgroups, the best window differs: **short (3 months) on
 declining items, long (12 months) on stable, growing and unknown-trend items.**
-That split is the whole content of the Naive-3mo vs Naive-12mo choice.
+That split is the whole content of the Naive-3mo vs Naive-12mo choice. The short
+window was later raised from 3 to 6 months at the business's request (2026-12); the
+figures here and in §7.2, and the Naive-3mo band, were measured with 3.
 
 ### 6.3 Why classify and route at all
 
