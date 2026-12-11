@@ -55,6 +55,7 @@ def by_lag(scored):
     con.execute("ATTACH ':memory:' AS dbo")
     scored.to_sql("staged", con, index=False)
     con.execute("CREATE TABLE dbo.forecast_delivered_accuracy AS SELECT * FROM staged")
+    con.execute("CREATE TABLE dbo.forecast_backtest (origin, year_month, horizon, yhat, actual)")
     con.execute("CREATE VIEW dbo.vw_forecast_delivered_accuracy AS "
                 + view_body("vw_forecast_delivered_accuracy"))
     out = pd.read_sql(view_body("vw_forecast_accuracy_by_lag"), con, parse_dates=["run_date"])
