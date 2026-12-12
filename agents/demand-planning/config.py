@@ -271,6 +271,24 @@ PILOT_RATING = "A"
 # Phase 2 will replace this signal with Vendor Central sell-out data.
 AMAZON_CHANNELS: list[str] = ["Amazon"]
 
+# ── Channel tag on history (Step S5a, N-05) ───────────────────────────────────
+# Every channel rule lives here; preprocessing/channel.py only applies them.
+# ASSUMED Q2 and PROVISIONAL E1 (not confirmed by Benjamin). Order:
+#   1. Amazon: CUSTOMERS.CHANNEL in AMAZON_CHANNELS, exactly today's exclusion.
+#   2. Intercompany: CUSTOMERS.SECTOR in INTERCOMPANY_SECTORS. Tagged only; the
+#      forecast still trains on these units.
+#   3. Website: the rep's Territory.Channel in WEBSITE_TERRITORY_CHANNELS
+#      ("Daylight Website ..." territories, including House USA).
+#   4. B2B: the rep's Territory.Channel in B2B_TERRITORY_CHANNELS. Exhibition and
+#      B2C customers follow their rep, so they land here.
+#   5. Anything else is Unclear, with a reason, and never guessed.
+# The rep is the customer's CURRENT rep (CUSTOMERS.BDM, as in Q12). Customers
+# with no CUSTOMERS record use the rep on the invoice line instead; an Amazon
+# invoice rep does not make them Amazon (they become Unclear).
+INTERCOMPANY_SECTORS: list[str] = ["INT"]
+WEBSITE_TERRITORY_CHANNELS: list[str] = ["Web"]
+B2B_TERRITORY_CHANNELS: list[str] = ["B2B"]
+
 # ── Channel-mismatch exclusion ────────────────────────────────────────────────
 # Some items' real demand has migrated almost entirely into the channel this
 # pipeline excludes from training (Amazon — see AMAZON_CHANNELS above). For
