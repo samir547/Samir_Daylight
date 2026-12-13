@@ -357,6 +357,11 @@ BENCHMARK_END   = "2026-08"
 # dropped or guessed, so the gap stays visible in every output artifact.
 FAMILY_UNKNOWN = "Unknown"
 
+# ── Colour-variant groups (Step S6, N-04; Q5 ASSUMED) ─────────────────────────
+# One CSV: group_id,item_code,colour,basis,confidence. Committed with a header
+# only, so production pools no colours until a confirmed list replaces it.
+COLOUR_GROUPS_PATH = Path(__file__).parent / "data" / "colour_groups.csv"
+
 # FORECAST_OUTPUT_DIR (env) lets a scheduled run write each cycle's CSVs to its
 # own folder (run_forecast_cycle.sh does this); unset = ./output as before.
 OUTPUT_DIR = Path(os.getenv("FORECAST_OUTPUT_DIR") or (Path(__file__).parent / "output"))

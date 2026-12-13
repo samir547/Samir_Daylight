@@ -58,7 +58,8 @@ import pandas as pd
 import config
 from data import loader
 from preprocessing import (
-    prepare, scope, family, family_pool, demand_classification, model_routing, channel
+    prepare, scope, family, family_pool, demand_classification, model_routing, channel,
+    colour_pool,
 )
 from analysis.month_completeness import (
     latest_complete_month, latest_elapsed_complete_month,
@@ -403,6 +404,13 @@ def main() -> int:
         )
         return 2
 
+    # Step S6 (N-04): a bad colour-groups file stops the run before any data load.
+    try:
+        colour_groups = colour_pool.read_groups(config.COLOUR_GROUPS_PATH)
+    except ValueError as err:
+        logger.error("%s. Stopping with exit 2: nothing was loaded or forecast.", err)
+        return 2
+
     config.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     # ── 1–2. Load ─────────────────────────────────────────────────────────────
@@ -513,6 +521,14 @@ def main() -> int:
     # decided on each family's CURRENT codes, which are what active_products
     # actually lists.
     families = family_pool.build_successor_families(successor)
+    # Step S6 (N-04, Q5 ASSUMED): colour groups join as extra families, so the
+    # steps below treat them like pooled successor families. Empty file = no change.
+    known = {str(c).strip() for frame in (prepared, active, master)
+             for c in frame["item_code"]}
+    colour = colour_pool.add_groups(families, colour_groups, active, known,
+                                    set(channel_mismatch_excluded))
+    colour.issues.to_csv(config.OUTPUT_DIR / "colour_group_issues.csv", index=False)
+    families = colour.families
     pooled = family_pool.pool_for_training(prepared, families, active, bdm_df)
 
     # Demand classification + model routing, computed HERE — before scope — because
@@ -663,7 +679,13 @@ def main() -> int:
     # split peek at the answer and quietly flatter the test-window accuracy. The
     # forward forecast has no such constraint and uses the freshest mix
     # (`forward_ratio`). See family_pool.compute_split_ratios.
-    split_ratios = family_pool.compute_split_ratios(families, pooled.eligible, prepared)
+    successor_ratios = family_pool.compute_split_ratios(
+        families, pooled.eligible - colour.keys, prepared)
+    colour_ratios = colour_pool.share_ratios(colour, pooled.eligible, prepared,
+                                             config.TRAIN_END)
+    colour_ratios.to_csv(config.OUTPUT_DIR / "colour_split_ratios.csv", index=False)
+    split_ratios = (successor_ratios if colour_ratios.empty else pd.concat(
+        [successor_ratios, colour_ratios[successor_ratios.columns]], ignore_index=True))
     test_df     = family_pool.split_forecast(test_df, families, split_ratios, prepared,
                                              basis=family_pool.BASIS_TEST)
     forecast_df = family_pool.split_forecast(forecast_df, families, split_ratios,
@@ -672,8 +694,9 @@ def main() -> int:
                                             basis=family_pool.BASIS_TEST)
 
     ratio_path = config.OUTPUT_DIR / "successor_split_ratios.csv"
-    split_ratios.to_csv(ratio_path, index=False)
-    logger.info("Successor split ratios → %s  (%s rows)", ratio_path, f"{len(split_ratios):,}")
+    successor_ratios.to_csv(ratio_path, index=False)
+    logger.info("Successor split ratios → %s  (%s rows)", ratio_path,
+                f"{len(successor_ratios):,}")
 
     # ── 5b. Family enrichment (reporting tag) ─────────────────────────────────
     # Join Product Family onto every item-level output artifact. Unmatched
