@@ -34,6 +34,7 @@ KEY = ["launch_name", "item_code", "channel", "location", "year_month"]
 LAYER = "launch"
 MODEL = "Launch"
 ISSUE_COLS = KEY + ["units", "issue"]
+CELL = ["item_code", "channel", "year_month"]
 _MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
 
@@ -47,16 +48,24 @@ def read_launches(path: Path) -> pd.DataFrame:
 
     Missing file: no launches (warning). Raises ValueError listing every bad line.
     """
+    return read_lines(path, COLUMNS, KEY, "Launches file")
+
+
+def read_lines(path: Path, columns: list[str], key: list[str], label: str) -> pd.DataFrame:
+    """Read and check a layer file (launches, S8; promotions, S10). Shared rules:
+    blank names or codes, channel (Amazon rejected), month, location = SKU-prefix
+    region, units a non-zero number, no duplicate `key`. Missing file: empty, warned.
+    """
     path = Path(path)
     if not path.exists():
-        logger.warning("Launches: %s not found, no launch rows.", path)
-        return pd.DataFrame(columns=COLUMNS).astype({"units": float})
+        logger.warning("%s %s not found, no rows.", label, path)
+        return pd.DataFrame(columns=columns).astype({"units": float})
     df = pd.read_csv(path, dtype=str, keep_default_na=False)
-    missing = [c for c in REQUIRED if c not in df.columns]
+    missing = [c for c in columns[:-1] if c not in df.columns]
     if missing:
-        raise ValueError(f"Launches file {path}: missing column(s) {missing}")
-    df = df.reindex(columns=COLUMNS, fill_value="")
-    for col in COLUMNS:
+        raise ValueError(f"{label} {path}: missing column(s) {missing}")
+    df = df.reindex(columns=columns, fill_value="")
+    for col in columns:
         df[col] = df[col].astype(str).str.strip()
 
     problems = []
@@ -64,7 +73,8 @@ def read_launches(path: Path) -> pd.DataFrame:
         if mask.any():
             problems.append(f"{text} on row(s) {[i + 2 for i in df.index[mask]]}")
 
-    flag((df[KEY[:2]] == "").any(axis=1), "blank launch_name or item_code")
+    names = [c for c in ("launch_name", "item_code") if c in columns]
+    flag((df[names] == "").any(axis=1), f"blank {' or '.join(names)}")
     amazon = df["channel"].str.lower() == "amazon"
     flag(amazon, "channel Amazon (Amazon has its own agent; this one takes B2B or Website)")
     flag(~amazon & ~df["channel"].isin(CHANNELS), f"unknown channel (use {' or '.join(CHANNELS)})")
@@ -74,35 +84,41 @@ def read_launches(path: Path) -> pd.DataFrame:
          f"({', '.join(f'{p}={r}' for p, r in config.SKU_PREFIX_LOCATIONS.items())})")
     units = pd.to_numeric(df["units"], errors="coerce")
     flag(units.isna() | (units == 0), "units not a number, or zero")
-    flag(df.duplicated(KEY, keep=False), "duplicate line (same launch, item, channel, "
-                                         "location and month)")
+    flag(df.duplicated(key, keep=False), f"duplicate line (same {', '.join(key)})")
     if problems:
-        raise ValueError(f"Launches file {path}: " + "; ".join(problems))
+        raise ValueError(f"{label} {path}: " + "; ".join(problems))
     df["units"] = units.astype(float)
-    logger.info("Launches: %s line(s) in %s launch(es) read from %s",
-                len(df), df["launch_name"].nunique(), path)
+    logger.info("%s: %s line(s) read from %s", label, len(df), path)
     return df
 
 
-def check_horizon(lines: pd.DataFrame, first: str, last: str) -> None:
+def check_horizon(lines: pd.DataFrame, first: str, last: str,
+                  label: str = "Launches file") -> None:
     """Raise ValueError if a line's month is outside the forecast window."""
     outside = sorted(set(lines.loc[(lines["year_month"] < first)
                                    | (lines["year_month"] > last), "year_month"]))
     if outside:
-        raise ValueError(f"Launches file: month(s) {outside} outside the forecast "
+        raise ValueError(f"{label}: month(s) {outside} outside the forecast "
                          f"horizon {first}..{last}")
 
 
 def launch_rows(lines: pd.DataFrame, family_map: pd.Series) -> pd.DataFrame:
     """One output row per line, units as entered; no interval, so bounds = units."""
+    return layer_rows(lines, family_map, LAYER, MODEL)
+
+
+def layer_rows(lines: pd.DataFrame, family_map: pd.Series, layer: str,
+               model: str) -> pd.DataFrame:
+    """One output row per file line (launch or promotion); launch_name NULL if none."""
     out = pd.DataFrame({
         "ds": pd.to_datetime(lines["year_month"] + "-01"),
         "item_code": lines["item_code"],
         "family": lines["item_code"].map(family_map).fillna(config.FAMILY_UNKNOWN),
-        "model": MODEL,
+        "model": model,
         "yhat": lines["units"], "yhat_lower": lines["units"], "yhat_upper": lines["units"],
         "channel": lines["channel"], "location": lines["location"],
-        "layer": LAYER, "launch_name": lines["launch_name"],
+        "layer": layer,
+        "launch_name": lines["launch_name"] if "launch_name" in lines else None,
     })
     return out.reset_index(drop=True)
 
@@ -124,15 +140,10 @@ def find_issues(lines: pd.DataFrame, forecast_df: pd.DataFrame,
         "positive line on an item with a baseline forecast: extra units on an existing "
         "item are a promotion (S10), not a launch")
 
-    base = by_channel.assign(year_month=pd.to_datetime(by_channel["ds"]).dt.strftime("%Y-%m"))
-    cell = ["item_code", "channel", "year_month"]
-    base = base.groupby(cell)["yhat"].sum().rename("baseline")
-    net = lines.groupby(cell)["units"].sum().rename("launch_net")
-    both = pd.concat([base, net], axis=1, join="inner")
-    below = both[both["baseline"] + both["launch_net"] < -1e-9]
-    hit = lines.set_index(cell).index.isin(below.index) & (lines["units"] < 0)
+    below = below_zero(by_channel, {"launch_net": lines})
+    hit = lines.set_index(CELL).index.isin(below.index) & (lines["units"] < 0)
     for i in lines.index[hit]:
-        b = below.loc[tuple(lines.loc[i, cell])]
+        b = below.loc[tuple(lines.loc[i, CELL])]
         lines.loc[i, "issue"] = (f"baseline + launch below zero: baseline "
                                  f"{b['baseline']:.2f}, launches net {b['launch_net']:.2f}")
     issues = lines.loc[lines["issue"] != "", ISSUE_COLS].reset_index(drop=True)
@@ -140,3 +151,17 @@ def find_issues(lines: pd.DataFrame, forecast_df: pd.DataFrame,
         logger.warning("Launches: %s line(s) listed in launch_issues.csv, kept as entered.",
                        len(issues))
     return issues
+
+
+def below_zero(by_channel: pd.DataFrame, layers: dict[str, pd.DataFrame]) -> pd.DataFrame:
+    """Cells (item, channel, month) where the baseline plus every layer's lines is below 0.
+
+    One column per name in `layers` (its lines' net units, 0 where none). Only cells
+    with a baseline and with lines in the FIRST layer are checked.
+    """
+    base = by_channel.assign(year_month=pd.to_datetime(by_channel["ds"]).dt.strftime("%Y-%m"))
+    parts = [base.groupby(CELL)["yhat"].sum().rename("baseline")]
+    parts += [df.groupby(CELL)["units"].sum().rename(name) for name, df in layers.items()]
+    both = pd.concat(parts[:2], axis=1, join="inner")
+    both = pd.concat([both, *parts[2:]], axis=1).reindex(both.index).fillna(0.0)
+    return both[both.sum(axis=1) < -1e-9]

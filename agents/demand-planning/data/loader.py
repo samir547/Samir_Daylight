@@ -340,20 +340,22 @@ def check_channel_batch(batch: pd.DataFrame,
     channel for each item and month; with `stated_total` (the ALL rows of the
     same forecast) the channels must add up to it within 0.01. Rule 4 (one
     run_date) holds because write_outputs stamps one. Rule 2 waits for S11.
-    Layers (Step S8): only baseline rows, with no launch_name, are written; launch
-    and promotion rows are channel rows and wait for Step S5c (rule 3 holds
-    because no layer total is ever built).
+    Layers (Steps S8, S10): a row has a launch_name if and only if it is a launch
+    row. Only baseline rows are written; launch and promotion rows are channel
+    rows and wait for Step S5c (rule 3 holds because no layer total is ever built).
     """
     layers = set(batch["layer"].astype(str)) if "layer" in batch.columns else {BASELINE_LAYER}
     if layers - set(LAYERS):
         raise ValueError(f"Batch rejected: unknown layer(s) {sorted(layers - set(LAYERS))}.")
-    if "launch_name" in batch.columns and (
-            batch["launch_name"].notna() & (batch["layer"] == BASELINE_LAYER)).any():
-        raise ValueError("Batch rejected: baseline row(s) carry a launch_name.")
+    if "launch_name" in batch.columns and "layer" in batch.columns and (
+            batch["launch_name"].notna() != (batch["layer"] == "launch")).any():
+        raise ValueError("Batch rejected: a launch_name on a baseline or promotion row, "
+                         "or a launch row without a launch_name.")
     if layers - {BASELINE_LAYER}:
         raise ValueError(f"Batch rejected: it holds {sorted(layers - {BASELINE_LAYER})} rows. "
                          "These are channel rows and are not written until Step S5c "
-                         "(accuracy key and scorer); see launch_forecast.csv.")
+                         "(accuracy key and scorer); see launch_forecast.csv and "
+                         "promotion_forecast.csv.")
     found = set(batch["channel"].astype(str))
     unknown = found - {ALL_CHANNELS, *FORECAST_CHANNELS}
     if unknown:
