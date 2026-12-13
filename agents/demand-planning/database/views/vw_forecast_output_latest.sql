@@ -28,8 +28,13 @@
 --   ALL batch has one row per item and month and passes through
 --   unchanged.
 --
+--   Layers (Step S8): launch rows (model 'Launch', can be negative)
+--   are summed in, so the total includes launches. Family and model
+--   come from the largest BASELINE row; only an item and month with
+--   launch rows and no baseline row (a new product) shows 'Launch'.
+--
 -- Needs: database/migrations/2026-12-13_forecast_output_channel.sql
---   (the channel column) run first.
+--   and 2026-12-13_forecast_output_layer.sql run first.
 --
 -- Consumers:
 --   - Power BI (Daylight Dashboards 3.7.pbix), table
@@ -57,10 +62,11 @@ WITH latest AS (
         run_date,
         DENSE_RANK() OVER (ORDER BY year_month) AS month_position,
         ROW_NUMBER() OVER (PARTITION BY item_code, year_month
-                           ORDER BY yhat DESC, channel) AS size_rank
+                           ORDER BY CASE WHEN layer = 'baseline' THEN 0 ELSE 1 END,
+                                    yhat DESC, channel) AS size_rank
     FROM dbo.forecast_output
     WHERE run_date = (SELECT MAX(run_date) FROM dbo.forecast_output)
-      AND model IN ('Prophet', 'Naive-3mo', 'Naive-12mo')
+      AND model IN ('Prophet', 'Naive-3mo', 'Naive-12mo', 'Launch')
 )
 SELECT
     item_code,

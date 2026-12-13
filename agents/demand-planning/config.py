@@ -362,6 +362,13 @@ FAMILY_UNKNOWN = "Unknown"
 # only, so production pools no colours until a confirmed list replaces it.
 COLOUR_GROUPS_PATH = Path(__file__).parent / "data" / "colour_groups.csv"
 
+# ── Launches (Step S8; N-06, X-01, X-02; Q8, Q9 ASSUMED) ──────────────────────
+# One CSV: launch_name,item_code,channel,location,year_month,units,notes.
+# Committed with a header only: production writes no launch rows until it is filled.
+LAUNCHES_PATH = Path(__file__).parent / "data" / "launches.csv"
+# Location = SKU-prefix region (Q9). A launch line's location must equal it.
+SKU_PREFIX_LOCATIONS = {"D": "UK", "E": "EU", "U": "US", "A": "AU"}
+
 # FORECAST_OUTPUT_DIR (env) lets a scheduled run write each cycle's CSVs to its
 # own folder (run_forecast_cycle.sh does this); unset = ./output as before.
 OUTPUT_DIR = Path(os.getenv("FORECAST_OUTPUT_DIR") or (Path(__file__).parent / "output"))

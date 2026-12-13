@@ -149,10 +149,12 @@ WHERE run_date = (SELECT MAX(run_date) FROM dbo.forecast_output)
 
 # ── Delivered-forecast scoring (evaluation/delivered_accuracy.py) ─────────────
 # Same model filter as dbo.vw_forecast_output_latest: what the business received.
+# 'Launch' (Step S8): no launch rows are written before Step S5c, which must sum
+# layers per item and month before scoring (schema-v2.md section 3).
 DELIVERED_FORECASTS = """
 SELECT item_code, family, year_month, yhat, yhat_lower, yhat_upper, model, run_date
 FROM dbo.forecast_output
-WHERE model IN ('Prophet', 'Naive-3mo', 'Naive-12mo')
+WHERE model IN ('Prophet', 'Naive-3mo', 'Naive-12mo', 'Launch')
 """
 
 # Only development runs write to forecast_accuracy, so its run_dates identify them.
@@ -184,7 +186,9 @@ CREATE TABLE dbo.forecast_output (
     horizon     INT,
     is_unvalidated BIT NOT NULL DEFAULT 0,
     channel     NVARCHAR(20) NOT NULL DEFAULT 'ALL',
-    location    NVARCHAR(20) NULL
+    location    NVARCHAR(20) NULL,
+    layer       NVARCHAR(20) NOT NULL DEFAULT 'baseline',
+    launch_name NVARCHAR(100) NULL
 )
 """
 

@@ -43,7 +43,7 @@ _EXPECTED_OUTPUT_COLUMNS = {
     "forecast_output": [
         "item_code", "family", "year_month", "yhat", "yhat_lower", "yhat_upper",
         "model", "run_kind", "run_date", "horizon", "is_unvalidated",
-        "channel", "location",
+        "channel", "location", "layer", "launch_name",
     ],
     "forecast_accuracy": [
         "item_code", "family", "model", "mae", "rmse", "mape_pct",
@@ -325,9 +325,11 @@ def _check_output_schema(conn) -> None:
 
 ALL_CHANNELS = "ALL"
 FORECAST_CHANNELS = ("B2B", "Website")
+BASELINE_LAYER = "baseline"
+LAYERS = (BASELINE_LAYER, "promotion", "launch")
 _FORECAST_OUTPUT_COLS = ["item_code", "family", "year_month", "yhat", "yhat_lower",
                          "yhat_upper", "model", "run_kind", "run_date", "horizon",
-                         "is_unvalidated", "channel", "location"]
+                         "is_unvalidated", "channel", "location", "layer", "launch_name"]
 
 
 def check_channel_batch(batch: pd.DataFrame,
@@ -338,7 +340,20 @@ def check_channel_batch(batch: pd.DataFrame,
     channel for each item and month; with `stated_total` (the ALL rows of the
     same forecast) the channels must add up to it within 0.01. Rule 4 (one
     run_date) holds because write_outputs stamps one. Rule 2 waits for S11.
+    Layers (Step S8): only baseline rows, with no launch_name, are written; launch
+    and promotion rows are channel rows and wait for Step S5c (rule 3 holds
+    because no layer total is ever built).
     """
+    layers = set(batch["layer"].astype(str)) if "layer" in batch.columns else {BASELINE_LAYER}
+    if layers - set(LAYERS):
+        raise ValueError(f"Batch rejected: unknown layer(s) {sorted(layers - set(LAYERS))}.")
+    if "launch_name" in batch.columns and (
+            batch["launch_name"].notna() & (batch["layer"] == BASELINE_LAYER)).any():
+        raise ValueError("Batch rejected: baseline row(s) carry a launch_name.")
+    if layers - {BASELINE_LAYER}:
+        raise ValueError(f"Batch rejected: it holds {sorted(layers - {BASELINE_LAYER})} rows. "
+                         "These are channel rows and are not written until Step S5c "
+                         "(accuracy key and scorer); see launch_forecast.csv.")
     found = set(batch["channel"].astype(str))
     unknown = found - {ALL_CHANNELS, *FORECAST_CHANNELS}
     if unknown:
@@ -364,7 +379,7 @@ def check_channel_batch(batch: pd.DataFrame,
 
 
 def forecast_rows(forecast_df: pd.DataFrame, run_date) -> pd.DataFrame:
-    """The dbo.forecast_output rows for a batch. No channel column means ALL."""
+    """The dbo.forecast_output rows for a batch. No channel column means ALL, no layer baseline."""
     out = forecast_df.copy()
     if "ds" in out.columns:
         out["year_month"] = pd.to_datetime(out["ds"]).dt.strftime("%Y-%m")
@@ -373,6 +388,10 @@ def forecast_rows(forecast_df: pd.DataFrame, run_date) -> pd.DataFrame:
         out["channel"] = ALL_CHANNELS
     if "location" not in out.columns:
         out["location"] = None
+    if "layer" not in out.columns:
+        out["layer"] = BASELINE_LAYER
+    if "launch_name" not in out.columns:
+        out["launch_name"] = None
     return out[[c for c in _FORECAST_OUTPUT_COLS if c in out.columns]]
 
 
