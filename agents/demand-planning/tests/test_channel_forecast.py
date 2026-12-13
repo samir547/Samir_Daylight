@@ -206,6 +206,8 @@ def view_body(name):
 def run_view(name, batch):
     con = sqlite3.connect(":memory:")
     con.execute("ATTACH ':memory:' AS dbo")
+    if "layer" not in batch.columns:                      # Step S8 columns
+        batch = batch.assign(layer="baseline", launch_name=None)
     batch.to_sql("staged", con, index=False)
     con.execute("CREATE TABLE dbo.forecast_output AS SELECT * FROM staged")
     out = pd.read_sql(view_body(name), con)

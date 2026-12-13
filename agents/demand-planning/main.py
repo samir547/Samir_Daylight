@@ -59,7 +59,7 @@ import config
 from data import loader
 from preprocessing import (
     prepare, scope, family, family_pool, demand_classification, model_routing, channel,
-    colour_pool,
+    colour_pool, launches,
 )
 from analysis.month_completeness import (
     latest_complete_month, latest_elapsed_complete_month,
@@ -404,9 +404,11 @@ def main() -> int:
         )
         return 2
 
-    # Step S6 (N-04): a bad colour-groups file stops the run before any data load.
+    # Step S6 (N-04) and S8 (launches): a bad colour-groups or launches file stops
+    # the run before any data load.
     try:
         colour_groups = colour_pool.read_groups(config.COLOUR_GROUPS_PATH)
+        launch_lines = launches.read_launches(config.LAUNCHES_PATH)
     except ValueError as err:
         logger.error("%s. Stopping with exit 2: nothing was loaded or forecast.", err)
         return 2
@@ -438,6 +440,13 @@ def main() -> int:
                 "forecast or written.", test_end_before,
             )
             return 3
+
+    # Step S8: the window is known only now (in --production it follows the data).
+    try:
+        launches.check_horizon(launch_lines, config.FORECAST_START, config.FORECAST_END)
+    except ValueError as err:
+        logger.error("%s. Stopping with exit 2: nothing was forecast or written.", err)
+        return 2
 
     # Every publish is checked, development runs included: whichever batch is
     # newest becomes the forecast in Power BI, so a re-run or an older window
@@ -806,6 +815,15 @@ def main() -> int:
         _fmt_ds(by_channel).to_csv(config.OUTPUT_DIR / "channel_forecast.csv", index=False)
         logger.info("Channel forecast → channel_forecast.csv | share levels: %s",
                     shares["share_level"].value_counts().to_dict())
+
+        # Step S8 (N-06, X-01, X-02; Q8 ASSUMED): launch rows from the file, for
+        # review only. Not written to the database until Step S5c (channel batches).
+        launch_df = add_horizon(launches.launch_rows(launch_lines, family_map))
+        _fmt_ds(launch_df).to_csv(config.OUTPUT_DIR / "launch_forecast.csv", index=False)
+        launches.find_issues(launch_lines, forecast_df, by_channel).to_csv(
+            config.OUTPUT_DIR / "launch_issues.csv", index=False)
+        logger.info("Launch rows → launch_forecast.csv (%s rows), issues → launch_issues.csv",
+                    len(launch_df))
 
     if not metrics_df.empty:
         path = config.OUTPUT_DIR / "model_metrics.csv"

@@ -12,8 +12,11 @@
 --   S5b). location is the stored value, else the SKU prefix (Q9
 --   ASSUMED): D UK, E EU, U US, A AU, anything else UNKNOWN.
 --
--- Needs: database/migrations/2026-12-12_forecast_output_horizon.sql
---   and 2026-12-13_forecast_output_channel.sql run first.
+--   layer is baseline, or launch with its launch_name (Step S8).
+--
+-- Needs: database/migrations/2026-12-12_forecast_output_horizon.sql,
+--   2026-12-13_forecast_output_channel.sql and
+--   2026-12-13_forecast_output_layer.sql run first.
 --
 -- Re-runnable: CREATE OR ALTER, read-only over forecast_output.
 -- ============================================================
@@ -30,6 +33,8 @@ SELECT
         WHEN 'A' THEN 'AU'
         ELSE 'UNKNOWN'
     END)            AS location,
+    layer,
+    launch_name,
     year_month,
     horizon,
     is_unvalidated,
@@ -41,5 +46,5 @@ SELECT
     run_date
 FROM dbo.forecast_output
 WHERE run_date = (SELECT MAX(run_date) FROM dbo.forecast_output)
-  AND model IN ('Prophet', 'Naive-3mo', 'Naive-12mo');
+  AND model IN ('Prophet', 'Naive-3mo', 'Naive-12mo', 'Launch');
 GO
