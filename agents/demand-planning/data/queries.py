@@ -186,6 +186,7 @@ CREATE TABLE dbo.forecast_output (
     horizon     INT,
     is_unvalidated BIT NOT NULL DEFAULT 0,
     channel     NVARCHAR(20) NOT NULL DEFAULT 'ALL',
+    channel_group NVARCHAR(50) NULL,
     location    NVARCHAR(20) NULL,
     layer       NVARCHAR(20) NOT NULL DEFAULT 'baseline',
     launch_name NVARCHAR(100) NULL
