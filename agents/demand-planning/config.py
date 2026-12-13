@@ -305,6 +305,22 @@ WEBSITE_SHARE_MONTHS: int = 12
 WEBSITE_OWN_MIN_MONTHS: int = 6
 WEBSITE_OWN_LOOKBACK_MONTHS: int = 24
 
+# ── EU B2B Southern/Northern split (Step S11, E-01) ───────────────────────────
+# Q19 ASSUMED: the B2B forecast of each EU item is split by share into Southern,
+# Northern and Other (not modelled separately), with the Website share rule and
+# its three constants above, applied to EU B2B units. Q11 ASSUMED: EU = items
+# with these prefixes. Q12 ASSUMED: the group is the Territory group of the
+# customer's current rep (the invoice rep for customers with no CUSTOMERS
+# record). A Territory group in neither list goes to Other, is warned about and
+# listed in group_issues.csv.
+CHANNEL_GROUP_ITEM_PREFIXES: tuple[str, ...] = ("E",)
+CHANNEL_GROUP_OF_TERRITORY: dict[str, str] = {"Southern Europe": "Southern",
+                                              "Northern Europe": "Northern"}
+CHANNEL_GROUP_KNOWN_OTHER_TERRITORIES: list[str] = [
+    "UK& IE", "Rest of the world", "House Account", "North America",
+    "SALES-REBECCA",            # Australia (Company AUS)
+    "Daylight Website USA"]
+
 # ── Channel-mismatch exclusion ────────────────────────────────────────────────
 # Some items' real demand has migrated almost entirely into the channel this
 # pipeline excludes from training (Amazon — see AMAZON_CHANNELS above). For

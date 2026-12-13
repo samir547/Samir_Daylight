@@ -152,6 +152,7 @@ def query(rows: pd.DataFrame, sql: str) -> pd.DataFrame:
         rows = rows.assign(channel="ALL", location=None)
     if "layer" not in rows.columns:                       # Step S8 columns
         rows = rows.assign(layer="baseline", launch_name=None)
+    rows = rows if "channel_group" in rows.columns else rows.assign(channel_group=None)
     rows.to_sql("staged", con, index=False)
     con.execute("CREATE TABLE dbo.forecast_output AS SELECT * FROM staged")
     out = pd.read_sql(sql, con)

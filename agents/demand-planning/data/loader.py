@@ -43,7 +43,7 @@ _EXPECTED_OUTPUT_COLUMNS = {
     "forecast_output": [
         "item_code", "family", "year_month", "yhat", "yhat_lower", "yhat_upper",
         "model", "run_kind", "run_date", "horizon", "is_unvalidated",
-        "channel", "location", "layer", "launch_name",
+        "channel", "channel_group", "location", "layer", "launch_name",
     ],
     "forecast_accuracy": [
         "item_code", "family", "model", "mae", "rmse", "mape_pct",
@@ -329,7 +329,8 @@ BASELINE_LAYER = "baseline"
 LAYERS = (BASELINE_LAYER, "promotion", "launch")
 _FORECAST_OUTPUT_COLS = ["item_code", "family", "year_month", "yhat", "yhat_lower",
                          "yhat_upper", "model", "run_kind", "run_date", "horizon",
-                         "is_unvalidated", "channel", "location", "layer", "launch_name"]
+                         "is_unvalidated", "channel", "channel_group", "location", "layer",
+                         "launch_name"]
 
 
 def check_channel_batch(batch: pd.DataFrame,
@@ -339,7 +340,8 @@ def check_channel_batch(batch: pd.DataFrame,
     A batch is all ALL rows or all channel rows; a channel batch has every
     channel for each item and month; with `stated_total` (the ALL rows of the
     same forecast) the channels must add up to it within 0.01. Rule 4 (one
-    run_date) holds because write_outputs stamps one. Rule 2 waits for S11.
+    run_date) holds because write_outputs stamps one. Rule 2 (Step S11): rows with
+    a channel_group are refused until Step S5c, so a written row is never split.
     Layers (Steps S8, S10): a row has a launch_name if and only if it is a launch
     row. Only baseline rows are written; launch and promotion rows are channel
     rows and wait for Step S5c (rule 3 holds because no layer total is ever built).
@@ -356,6 +358,10 @@ def check_channel_batch(batch: pd.DataFrame,
                          "These are channel rows and are not written until Step S5c "
                          "(accuracy key and scorer); see launch_forecast.csv and "
                          "promotion_forecast.csv.")
+    if "channel_group" in batch.columns and batch["channel_group"].notna().any():
+        raise ValueError("Batch rejected: it holds Southern/Northern/Other group rows "
+                         "(Step S11). These are channel rows and are not written until "
+                         "Step S5c; see channel_forecast.csv.")
     found = set(batch["channel"].astype(str))
     unknown = found - {ALL_CHANNELS, *FORECAST_CHANNELS}
     if unknown:
@@ -388,6 +394,8 @@ def forecast_rows(forecast_df: pd.DataFrame, run_date) -> pd.DataFrame:
     out["run_date"] = run_date
     if "channel" not in out.columns:
         out["channel"] = ALL_CHANNELS
+    if "channel_group" not in out.columns:
+        out["channel_group"] = None
     if "location" not in out.columns:
         out["location"] = None
     if "layer" not in out.columns:

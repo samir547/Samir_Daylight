@@ -825,9 +825,18 @@ def main() -> int:
                                         family_map, config.TRAIN_END)
         shares.to_csv(config.OUTPUT_DIR / "channel_shares.csv", index=False)
         by_channel = channel.split_by_channel(forecast_df, shares)
-        _fmt_ds(by_channel).to_csv(config.OUTPUT_DIR / "channel_forecast.csv", index=False)
-        logger.info("Channel forecast → channel_forecast.csv | share levels: %s",
-                    shares["share_level"].value_counts().to_dict())
+        # Step S11 (E-01; Q11, Q12, Q19 ASSUMED): EU B2B rows split into Southern,
+        # Northern and Other by share. Launch and promotion checks below still read
+        # the B2B and Website rows before this split.
+        group_shares = channel.group_shares(tagged, forecast_df["item_code"].unique(),
+                                            family_map, config.TRAIN_END)
+        group_shares.to_csv(config.OUTPUT_DIR / "channel_group_shares.csv", index=False)
+        channel.group_issues(tagged).to_csv(config.OUTPUT_DIR / "group_issues.csv", index=False)
+        by_group = channel.split_by_group(by_channel, group_shares)
+        _fmt_ds(by_group).to_csv(config.OUTPUT_DIR / "channel_forecast.csv", index=False)
+        logger.info("Channel forecast → channel_forecast.csv | share levels: %s | EU group "
+                    "share levels: %s", shares["share_level"].value_counts().to_dict(),
+                    group_shares["share_level"].value_counts().to_dict())
 
         # Step S8 (N-06, X-01, X-02; Q8 ASSUMED): launch rows from the file, for
         # review only. Not written to the database until Step S5c (channel batches).
