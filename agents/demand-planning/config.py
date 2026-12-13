@@ -395,6 +395,13 @@ PROMOTIONS_PATH = Path(__file__).parent / "data" / "promotions.csv"
 # pairs to dbo.product_successor_map. Committed with a header only: no change.
 SUBSTITUTIONS_PATH = Path(__file__).parent / "data" / "substitutions.csv"
 
+# ── What --write-db writes (Step S5c-A; N-05, N-06, E-01) ─────────────────────
+# False: one ALL row per item and month, as before. True: channel rows only (B2B,
+# Website, EU Southern/Northern/Other, launch and promotion rows), never ALL rows
+# (E13); the old view adds them up again. Needs every forecast_output migration.
+# Its production default is a release decision.
+WRITE_CHANNEL_ROWS: bool = False
+
 # FORECAST_OUTPUT_DIR (env) lets a scheduled run write each cycle's CSVs to its
 # own folder (run_forecast_cycle.sh does this); unset = ./output as before.
 OUTPUT_DIR = Path(os.getenv("FORECAST_OUTPUT_DIR") or (Path(__file__).parent / "output"))

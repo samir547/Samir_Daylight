@@ -218,11 +218,13 @@ def promotion_batch(tmp_path):
         run_kind="forecast"), pd.Timestamp("2026-12-13"))
 
 
-def test_writer_blocks_promotion_rows_until_s5c(tmp_path):
+def test_writer_accepts_promotion_rows_in_a_channel_batch(tmp_path):
+    # Step S5c-A: promotion rows are channel rows, never part of an ALL batch.
     rows = promotion_batch(tmp_path)
     assert rows["launch_name"].isna().all()
-    with pytest.raises(ValueError, match=r"promotion.*S5c"):
-        loader.check_channel_batch(rows)
+    loader.check_channel_batch(rows)
+    with pytest.raises(ValueError, match="baseline rows only"):
+        loader.check_channel_batch(rows.assign(channel="ALL"))
 
 
 def test_writer_rejects_a_promotion_row_with_a_launch_name(tmp_path):
