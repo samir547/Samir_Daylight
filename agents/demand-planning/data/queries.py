@@ -182,7 +182,9 @@ CREATE TABLE dbo.forecast_output (
     run_kind    NVARCHAR(20),
     run_date    DATETIME2,
     horizon     INT,
-    is_unvalidated BIT NOT NULL DEFAULT 0
+    is_unvalidated BIT NOT NULL DEFAULT 0,
+    channel     NVARCHAR(20) NOT NULL DEFAULT 'ALL',
+    location    NVARCHAR(20) NULL
 )
 """
 

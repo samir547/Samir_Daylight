@@ -289,6 +289,22 @@ INTERCOMPANY_SECTORS: list[str] = ["INT"]
 WEBSITE_TERRITORY_CHANNELS: list[str] = ["Web"]
 B2B_TERRITORY_CHANNELS: list[str] = ["B2B"]
 
+# ── Forecast per channel (Step S5b, N-05) ─────────────────────────────────────
+# Q15 ASSUMED: leave intercompany history out of what the models train on. Off
+# keeps yhat exactly as before; switching it on changes yhat for items with
+# intercompany sales. Its production default is a release decision.
+EXCLUDE_INTERCOMPANY_FROM_TRAINING: bool = False
+# Q14 ASSUMED: Website = all-channel yhat x Website share; B2B = the rest. Share
+# over the last WEBSITE_SHARE_MONTHS to TRAIN_END, Website / (B2B + Website):
+#   1. the item's own, if it sold on the Website in at least
+#      WEBSITE_OWN_MIN_MONTHS of the last WEBSITE_OWN_LOOKBACK_MONTHS;
+#   2. else its product family's, if the family sold on the Website;
+#   3. else the overall share.
+# Retired codes count toward their family's share, not a successor's own.
+WEBSITE_SHARE_MONTHS: int = 12
+WEBSITE_OWN_MIN_MONTHS: int = 6
+WEBSITE_OWN_LOOKBACK_MONTHS: int = 24
+
 # ── Channel-mismatch exclusion ────────────────────────────────────────────────
 # Some items' real demand has migrated almost entirely into the channel this
 # pipeline excludes from training (Amazon — see AMAZON_CHANNELS above). For
