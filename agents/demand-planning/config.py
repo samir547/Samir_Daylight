@@ -369,6 +369,11 @@ LAUNCHES_PATH = Path(__file__).parent / "data" / "launches.csv"
 # Location = SKU-prefix region (Q9). A launch line's location must equal it.
 SKU_PREFIX_LOCATIONS = {"D": "UK", "E": "EU", "U": "US", "A": "AU"}
 
+# ── Promotions (Step S10; N-06 promotion/push layer; Q4, Q18 ASSUMED) ─────────
+# One CSV: item_code,channel,location,year_month,units,notes. Units are extra on
+# top of the baseline. Committed with a header only: no promotion rows until filled.
+PROMOTIONS_PATH = Path(__file__).parent / "data" / "promotions.csv"
+
 # ── Substitutions (Step S9, X-03; Q8 and Q17 ASSUMED) ─────────────────────────
 # One CSV: old_item_code,new_item_code,takeover_month,old_last_month,notes. Lines add
 # pairs to dbo.product_successor_map. Committed with a header only: no change.

@@ -59,7 +59,7 @@ import config
 from data import loader
 from preprocessing import (
     prepare, scope, family, family_pool, demand_classification, model_routing, channel,
-    colour_pool, launches, substitutions,
+    colour_pool, launches, promotions, substitutions,
 )
 from analysis.month_completeness import (
     latest_complete_month, latest_elapsed_complete_month,
@@ -404,11 +404,12 @@ def main() -> int:
         )
         return 2
 
-    # Step S6 (N-04) and S8 (launches): a bad colour-groups or launches file stops
+    # Step S6 (N-04), S8 (launches) and S10 (promotions): a bad input file stops
     # the run before any data load.
     try:
         colour_groups = colour_pool.read_groups(config.COLOUR_GROUPS_PATH)
         launch_lines = launches.read_launches(config.LAUNCHES_PATH)
+        promo_lines = promotions.read_promotions(config.PROMOTIONS_PATH)
         sub_lines = substitutions.read_substitutions(config.SUBSTITUTIONS_PATH)
     except ValueError as err:
         logger.error("%s. Stopping with exit 2: nothing was loaded or forecast.", err)
@@ -445,6 +446,7 @@ def main() -> int:
     # Step S8: the window is known only now (in --production it follows the data).
     try:
         launches.check_horizon(launch_lines, config.FORECAST_START, config.FORECAST_END)
+        promotions.check_horizon(promo_lines, config.FORECAST_START, config.FORECAST_END)
         substitutions.check_against_map(sub_lines, successor)    # Step S9
     except ValueError as err:
         logger.error("%s. Stopping with exit 2: nothing was forecast or written.", err)
@@ -835,6 +837,15 @@ def main() -> int:
             config.OUTPUT_DIR / "launch_issues.csv", index=False)
         logger.info("Launch rows → launch_forecast.csv (%s rows), issues → launch_issues.csv",
                     len(launch_df))
+
+        # Step S10 (N-06; Q4, Q18 ASSUMED): promotion rows from the file, extra on
+        # top of the baseline, for review only. Not written until Step S5c.
+        promo_df = add_horizon(promotions.promotion_rows(promo_lines, family_map))
+        _fmt_ds(promo_df).to_csv(config.OUTPUT_DIR / "promotion_forecast.csv", index=False)
+        promotions.find_issues(promo_lines, by_channel, launch_lines).to_csv(
+            config.OUTPUT_DIR / "promotion_issues.csv", index=False)
+        logger.info("Promotion rows → promotion_forecast.csv (%s rows), issues → "
+                    "promotion_issues.csv", len(promo_df))
 
     if not metrics_df.empty:
         path = config.OUTPUT_DIR / "model_metrics.csv"

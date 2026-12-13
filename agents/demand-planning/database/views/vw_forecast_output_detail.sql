@@ -12,7 +12,8 @@
 --   S5b). location is the stored value, else the SKU prefix (Q9
 --   ASSUMED): D UK, E EU, U US, A AU, anything else UNKNOWN.
 --
---   layer is baseline, or launch with its launch_name (Step S8).
+--   layer is baseline, or launch with its launch_name (Step S8), or
+--   promotion with no launch_name (Step S10).
 --
 -- Needs: database/migrations/2026-12-12_forecast_output_horizon.sql,
 --   2026-12-13_forecast_output_channel.sql and
@@ -46,5 +47,5 @@ SELECT
     run_date
 FROM dbo.forecast_output
 WHERE run_date = (SELECT MAX(run_date) FROM dbo.forecast_output)
-  AND model IN ('Prophet', 'Naive-3mo', 'Naive-12mo', 'Launch');
+  AND model IN ('Prophet', 'Naive-3mo', 'Naive-12mo', 'Launch', 'Promotion');
 GO

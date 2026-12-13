@@ -32,6 +32,8 @@
 --   are summed in, so the total includes launches. Family and model
 --   come from the largest BASELINE row; only an item and month with
 --   launch rows and no baseline row (a new product) shows 'Launch'.
+--   Promotion rows (Step S10, model 'Promotion', can be negative) are
+--   summed in the same way and never change the baseline's label.
 --
 -- Needs: database/migrations/2026-12-13_forecast_output_channel.sql
 --   and 2026-12-13_forecast_output_layer.sql run first.
@@ -66,7 +68,7 @@ WITH latest AS (
                                     yhat DESC, channel) AS size_rank
     FROM dbo.forecast_output
     WHERE run_date = (SELECT MAX(run_date) FROM dbo.forecast_output)
-      AND model IN ('Prophet', 'Naive-3mo', 'Naive-12mo', 'Launch')
+      AND model IN ('Prophet', 'Naive-3mo', 'Naive-12mo', 'Launch', 'Promotion')
 )
 SELECT
     item_code,
