@@ -148,6 +148,8 @@ def output_rows(run_date: str, first: str, months: int, with_horizon: bool) -> p
 def query(rows: pd.DataFrame, sql: str) -> pd.DataFrame:
     con = sqlite3.connect(":memory:")
     con.execute("ATTACH ':memory:' AS dbo")
+    if "channel" not in rows.columns:
+        rows = rows.assign(channel="ALL", location=None)
     rows.to_sql("staged", con, index=False)
     con.execute("CREATE TABLE dbo.forecast_output AS SELECT * FROM staged")
     out = pd.read_sql(sql, con)

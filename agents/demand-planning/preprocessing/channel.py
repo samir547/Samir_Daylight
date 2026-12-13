@@ -134,6 +134,77 @@ def tag_history(non_amazon: pd.DataFrame, amazon: pd.DataFrame,
     return tagged[OUT_COLS].reset_index(drop=True)
 
 
+def drop_intercompany(prepared: pd.DataFrame, tagged: pd.DataFrame) -> pd.DataFrame:
+    """Take intercompany units out of prepare()'s item x month history (Q15).
+
+    A month left with nothing is dropped, as if it had no sale.
+    """
+    ic = tagged[tagged["channel"] == INTERCOMPANY].assign(
+        ds=lambda d: pd.to_datetime(d["year_month"] + "-01", errors="coerce"))
+    ic = ic.groupby(["item_code", "ds"], as_index=False)["units"].sum()
+    out = prepared.merge(ic, on=["item_code", "ds"], how="left")
+    out["y"] = out["y"] - out["units"].fillna(0.0)
+    logger.info("Intercompany left out of training: %s units across %s item(s)",
+                f"{out['units'].sum():,.0f}", out.loc[out["units"] > 0, "item_code"].nunique())
+    return out[out["y"] > 1e-9][list(prepared.columns)].reset_index(drop=True)
+
+
+def _months_back(train_end: str, n: int) -> str:
+    return (pd.Period(train_end, freq="M") - (n - 1)).strftime("%Y-%m")
+
+
+def website_shares(tagged: pd.DataFrame, item_codes, family_map: pd.Series,
+                   train_end: str) -> pd.DataFrame:
+    """Website share per item and the level it came from (Q14; rules in config.py)."""
+    hist = tagged[tagged["channel"].isin([B2B, WEBSITE])
+                  & (tagged["year_month"] <= train_end)].copy()
+    hist["item_code"] = hist["item_code"].astype(str).str.strip()
+    hist["family"] = hist["item_code"].map(family_map).fillna(config.FAMILY_UNKNOWN)
+    hist["web"] = hist["units"].where(hist["channel"] == WEBSITE, 0.0)
+    recent = hist[hist["year_month"] >= _months_back(train_end, config.WEBSITE_SHARE_MONTHS)]
+
+    def share(frame: pd.DataFrame, by: str) -> pd.Series:
+        sums = frame.groupby(by)[["web", "units"]].sum()
+        return (sums["web"] / sums["units"])[sums["web"] > 0]
+
+    own_share, family_share = share(recent, "item_code"), share(recent, "family")
+    family_share = family_share.drop(config.FAMILY_UNKNOWN, errors="ignore")
+    overall = recent["web"].sum() / recent["units"].sum()
+    lookback = hist[(hist["year_month"] >= _months_back(
+        train_end, config.WEBSITE_OWN_LOOKBACK_MONTHS)) & (hist["web"] > 0)]
+    web_months = lookback.groupby("item_code")["year_month"].nunique()
+
+    out = pd.DataFrame({"item_code": sorted({str(c).strip() for c in item_codes})})
+    out["family"] = out["item_code"].map(family_map).fillna(config.FAMILY_UNKNOWN)
+    out["website_months_24"] = out["item_code"].map(web_months).fillna(0).astype(int)
+    own = out["item_code"].map(own_share).where(
+        out["website_months_24"] >= config.WEBSITE_OWN_MIN_MONTHS)
+    fam = out["family"].map(family_share)
+    out["share_level"] = "overall"
+    out.loc[fam.notna(), "share_level"] = "family"
+    out.loc[own.notna(), "share_level"] = "own"
+    out["website_share"] = own.fillna(fam).fillna(overall)
+    return out
+
+
+def split_by_channel(forecast_df: pd.DataFrame, shares: pd.DataFrame) -> pd.DataFrame:
+    """One B2B and one Website row per forecast row; together they equal the row.
+
+    Website = round(value x share, 2), B2B = the rest, for yhat and both bounds.
+    The bounds are scaled by the same share, so they are approximate per channel.
+    """
+    base = forecast_df.drop(columns=["channel", "location"], errors="ignore").merge(
+        shares[["item_code", "website_share", "share_level"]], on="item_code", how="left")
+    if base["website_share"].isna().any():
+        raise ValueError("Channel split: no Website share for "
+                         f"{sorted(base.loc[base['website_share'].isna(), 'item_code'].unique())}")
+    web, b2b = base.assign(channel=WEBSITE), base.assign(channel=B2B)
+    for col in ("yhat", "yhat_lower", "yhat_upper"):
+        web[col] = (base[col] * base["website_share"]).round(2)
+        b2b[col] = (base[col] - web[col]).round(2)
+    return pd.concat([b2b, web], ignore_index=True).assign(location=None)
+
+
 def summarise(tagged: pd.DataFrame) -> pd.DataFrame:
     """Units by calendar year and channel; share of the year's non-Amazon units."""
     year = tagged["year_month"].str[:4].replace("", "unknown")

@@ -19,6 +19,18 @@
 --   (6 months, horizon NULL) pass through unchanged. All 24
 --   months are in dbo.vw_forecast_output_detail.
 --
+--   One row per item and month (Step S5b): a batch of B2B and
+--   Website rows is summed back to the all-channel number, so
+--   the 9 columns and their types stay as Power BI reads them
+--   (E27). The sums are cast back to DECIMAL(12, 2). A summed
+--   row shows the family and model of its largest row and the
+--   sum of the bounds (schema-v2.md section 5, decision 2). An
+--   ALL batch has one row per item and month and passes through
+--   unchanged.
+--
+-- Needs: database/migrations/2026-12-13_forecast_output_channel.sql
+--   (the channel column) run first.
+--
 -- Consumers:
 --   - Power BI (Daylight Dashboards 3.7.pbix), table
 --     "Forecast Qty (Prophet)", shown alongside the BDM
@@ -43,21 +55,24 @@ WITH latest AS (
         model,
         run_kind,
         run_date,
-        DENSE_RANK() OVER (ORDER BY year_month) AS month_position
+        DENSE_RANK() OVER (ORDER BY year_month) AS month_position,
+        ROW_NUMBER() OVER (PARTITION BY item_code, year_month
+                           ORDER BY yhat DESC, channel) AS size_rank
     FROM dbo.forecast_output
     WHERE run_date = (SELECT MAX(run_date) FROM dbo.forecast_output)
       AND model IN ('Prophet', 'Naive-3mo', 'Naive-12mo')
 )
 SELECT
     item_code,
-    family,
+    MAX(CASE WHEN size_rank = 1 THEN family END)  AS family,
     year_month,
-    yhat,
-    yhat_lower,
-    yhat_upper,
-    model,
-    run_kind,
-    run_date
+    CAST(SUM(yhat)       AS DECIMAL(12, 2))       AS yhat,
+    CAST(SUM(yhat_lower) AS DECIMAL(12, 2))       AS yhat_lower,
+    CAST(SUM(yhat_upper) AS DECIMAL(12, 2))       AS yhat_upper,
+    MAX(CASE WHEN size_rank = 1 THEN model END)   AS model,
+    MAX(run_kind)                                 AS run_kind,
+    MAX(run_date)                                 AS run_date
 FROM latest
-WHERE month_position <= 6;
+WHERE month_position <= 6
+GROUP BY item_code, year_month;
 GO

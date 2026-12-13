@@ -43,6 +43,7 @@ _EXPECTED_OUTPUT_COLUMNS = {
     "forecast_output": [
         "item_code", "family", "year_month", "yhat", "yhat_lower", "yhat_upper",
         "model", "run_kind", "run_date", "horizon", "is_unvalidated",
+        "channel", "location",
     ],
     "forecast_accuracy": [
         "item_code", "family", "model", "mae", "rmse", "mape_pct",
@@ -322,7 +323,61 @@ def _check_output_schema(conn) -> None:
         )
 
 
-def write_outputs(forecast_df: pd.DataFrame, metrics_df: pd.DataFrame) -> None:
+ALL_CHANNELS = "ALL"
+FORECAST_CHANNELS = ("B2B", "Website")
+_FORECAST_OUTPUT_COLS = ["item_code", "family", "year_month", "yhat", "yhat_lower",
+                         "yhat_upper", "model", "run_kind", "run_date", "horizon",
+                         "is_unvalidated", "channel", "location"]
+
+
+def check_channel_batch(batch: pd.DataFrame,
+                        stated_total: pd.DataFrame | None = None) -> None:
+    """Reject a batch that would double count (schema-v2.md section 2).
+
+    A batch is all ALL rows or all channel rows; a channel batch has every
+    channel for each item and month; with `stated_total` (the ALL rows of the
+    same forecast) the channels must add up to it within 0.01. Rule 4 (one
+    run_date) holds because write_outputs stamps one. Rule 2 waits for S11.
+    """
+    found = set(batch["channel"].astype(str))
+    unknown = found - {ALL_CHANNELS, *FORECAST_CHANNELS}
+    if unknown:
+        raise ValueError(f"Batch rejected: unknown channel(s) {sorted(unknown)}.")
+    if ALL_CHANNELS in found and found - {ALL_CHANNELS}:
+        raise ValueError("Batch rejected: it mixes ALL rows and channel rows.")
+    if found == {ALL_CHANNELS}:
+        return
+    key = ["item_code", "year_month"]
+    per_key = batch.groupby(key)["channel"].agg(lambda c: tuple(sorted(c)))
+    bad = per_key[per_key != tuple(sorted(FORECAST_CHANNELS))]
+    if not bad.empty:
+        raise ValueError(f"Batch rejected: {len(bad)} item-month(s) have a channel missing "
+                         f"or repeated, e.g. {bad.index[0]} has {bad.iloc[0]}.")
+    if stated_total is not None:
+        summed = batch.groupby(key)["yhat"].sum()
+        total = stated_total.groupby(key)["yhat"].sum()
+        diff = (summed.reindex(total.index.union(summed.index)).fillna(0)
+                - total.reindex(total.index.union(summed.index)).fillna(0)).abs()
+        if (diff > 0.01).any():
+            raise ValueError(f"Batch rejected: B2B + Website differs from the stated total "
+                             f"on {(diff > 0.01).sum()} item-month(s).")
+
+
+def forecast_rows(forecast_df: pd.DataFrame, run_date) -> pd.DataFrame:
+    """The dbo.forecast_output rows for a batch. No channel column means ALL."""
+    out = forecast_df.copy()
+    if "ds" in out.columns:
+        out["year_month"] = pd.to_datetime(out["ds"]).dt.strftime("%Y-%m")
+    out["run_date"] = run_date
+    if "channel" not in out.columns:
+        out["channel"] = ALL_CHANNELS
+    if "location" not in out.columns:
+        out["location"] = None
+    return out[[c for c in _FORECAST_OUTPUT_COLS if c in out.columns]]
+
+
+def write_outputs(forecast_df: pd.DataFrame, metrics_df: pd.DataFrame,
+                  stated_total: pd.DataFrame | None = None) -> None:
     """Create target tables if needed and append the run's results.
 
     Both tables are append-only — every --write-db run adds a new set of rows
@@ -342,24 +397,19 @@ def write_outputs(forecast_df: pd.DataFrame, metrics_df: pd.DataFrame) -> None:
     matching forecast_accuracy rows (or vice versa), which would make
     vw_forecast_output_latest ("MAX(run_date)") serve a half-written run.
     """
-    engine = _get_engine()
     run_date = pd.Timestamp.utcnow().tz_localize(None)
+    out = forecast_rows(forecast_df, run_date) if not forecast_df.empty else forecast_df
+    if not out.empty:
+        check_channel_batch(out, stated_total)   # before any connection is opened
 
+    engine = _get_engine()
     with engine.begin() as conn:
         conn.execute(text(queries.CREATE_FORECAST_OUTPUT))
         conn.execute(text(queries.CREATE_FORECAST_ACCURACY))
         _check_output_schema(conn)
 
-        if not forecast_df.empty:
-            out = forecast_df.copy()
-            if "ds" in out.columns:
-                out["year_month"] = pd.to_datetime(out["ds"]).dt.strftime("%Y-%m")
-            out["run_date"] = run_date
-            keep = [c for c in ["item_code", "family", "year_month",
-                                "yhat", "yhat_lower", "yhat_upper", "model", "run_kind",
-                                "run_date", "horizon", "is_unvalidated"]
-                    if c in out.columns]
-            out[keep].to_sql("forecast_output", conn, if_exists="append", index=False)
+        if not out.empty:
+            out.to_sql("forecast_output", conn, if_exists="append", index=False)
             logger.info("Wrote %s rows to dbo.forecast_output (run_date=%s)",
                         f"{len(out):,}", run_date)
 

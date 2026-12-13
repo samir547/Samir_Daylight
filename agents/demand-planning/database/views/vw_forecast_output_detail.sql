@@ -8,13 +8,12 @@
 --   dbo.vw_forecast_output_latest keeps showing only the first
 --   6 months; this view is where the rest is read.
 --
---   location comes from the SKU prefix (Q9 ASSUMED): D UK, E EU,
---   U US, A AU, anything else UNKNOWN. forecast_output has no
---   location column yet (schema-v2.md section 4); when it does,
---   this becomes COALESCE(location, <prefix rule>).
+--   channel is ALL, or B2B / Website in a channel batch (Step
+--   S5b). location is the stored value, else the SKU prefix (Q9
+--   ASSUMED): D UK, E EU, U US, A AU, anything else UNKNOWN.
 --
 -- Needs: database/migrations/2026-12-12_forecast_output_horizon.sql
---   (the horizon and is_unvalidated columns) run first.
+--   and 2026-12-13_forecast_output_channel.sql run first.
 --
 -- Re-runnable: CREATE OR ALTER, read-only over forecast_output.
 -- ============================================================
@@ -23,13 +22,14 @@ CREATE OR ALTER VIEW dbo.vw_forecast_output_detail AS
 SELECT
     item_code,
     family,
-    CASE SUBSTRING(item_code, 1, 1)
+    channel,
+    COALESCE(location, CASE SUBSTRING(item_code, 1, 1)
         WHEN 'D' THEN 'UK'
         WHEN 'E' THEN 'EU'
         WHEN 'U' THEN 'US'
         WHEN 'A' THEN 'AU'
         ELSE 'UNKNOWN'
-    END             AS location,
+    END)            AS location,
     year_month,
     horizon,
     is_unvalidated,

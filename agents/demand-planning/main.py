@@ -500,6 +500,9 @@ def main() -> int:
     # both test frames are backfilled from, and the source of the per-SKU split
     # ratios below. Pooling is applied to a copy of it, not to it.
     prepared = prepare.prepare(raw)
+    # Q15 (ASSUMED, Step S5b): one switch; off leaves the history as it was.
+    if config.EXCLUDE_INTERCOMPANY_FROM_TRAINING:
+        prepared = channel.drop_intercompany(prepared, tagged)
 
     # ── 3b. Successor-family pooling (detour around the per-item fit) ─────────
     # Retired codes and their successors are summed into one family series so a
@@ -770,6 +773,16 @@ def main() -> int:
         path = config.OUTPUT_DIR / forecast_filename()
         _fmt_ds(forecast_df).to_csv(path, index=False)
         logger.info("Forecast results → %s", path)
+
+        # Step S5b (N-05, Q14 ASSUMED): B2B and Website rows, for review only.
+        # The database still gets the ALL rows above until Step S5c.
+        shares = channel.website_shares(tagged, forecast_df["item_code"].unique(),
+                                        family_map, config.TRAIN_END)
+        shares.to_csv(config.OUTPUT_DIR / "channel_shares.csv", index=False)
+        by_channel = channel.split_by_channel(forecast_df, shares)
+        _fmt_ds(by_channel).to_csv(config.OUTPUT_DIR / "channel_forecast.csv", index=False)
+        logger.info("Channel forecast → channel_forecast.csv | share levels: %s",
+                    shares["share_level"].value_counts().to_dict())
 
     if not metrics_df.empty:
         path = config.OUTPUT_DIR / "model_metrics.csv"
