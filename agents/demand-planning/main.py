@@ -58,7 +58,7 @@ import pandas as pd
 import config
 from data import loader
 from preprocessing import (
-    prepare, scope, family, family_pool, demand_classification, model_routing
+    prepare, scope, family, family_pool, demand_classification, model_routing, channel
 )
 from analysis.month_completeness import (
     latest_complete_month, latest_elapsed_complete_month,
@@ -481,6 +481,18 @@ def main() -> int:
         excl_path = config.OUTPUT_DIR / "excluded_amazon_rows.csv"
         excluded_amazon.to_csv(excl_path, index=False)
         logger.info("Excluded Amazon rows → %s  (%s rows)", excl_path, f"{len(excluded_amazon):,}")
+
+    # ── 2c. Channel tag (Step S5a, N-05) ──────────────────────────────────────
+    # Tag only: written for review, not read by the forecast. Rules in config.py.
+    territory = _load_one(config.OUTPUT_DIR / "territory.csv", loader.load_territory,
+                          args.cached, "territory")
+    extras = _load_one(config.OUTPUT_DIR / "customer_extras.csv",
+                       loader.load_customer_extras, args.cached, "customer extras")
+    tagged = channel.tag_history(raw, excluded_amazon, territory, extras)
+    tagged.to_csv(config.OUTPUT_DIR / "channel_history.csv", index=False)
+    channel.summarise(tagged).to_csv(config.OUTPUT_DIR / "channel_summary.csv", index=False)
+    logger.info("Channel tag → channel_history.csv, channel_summary.csv | units by channel: %s",
+                tagged.groupby("channel")["units"].sum().round(0).to_dict())
 
     # ── 3. Prepare ────────────────────────────────────────────────────────────
     # `prepared` stays at item_code grain for the whole run: it is the prior-year

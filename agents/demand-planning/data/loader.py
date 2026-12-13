@@ -201,6 +201,25 @@ def load_successor_map() -> pd.DataFrame:
 
 # ── Duplicate-batch check ─────────────────────────────────────────────────────
 
+def load_territory() -> pd.DataFrame:
+    """Load dbo.Territory: rep (Department) -> territory group and channel."""
+    df = _read_sql(queries.TERRITORY, "Territory")
+    _validate(df, ["BDM", "Department", "Territory", "Channel"], "Territory")
+    logger.info("Loaded %s Territory rows", f"{len(df):,}")
+    return df
+
+
+def load_customer_extras() -> pd.DataFrame:
+    """Load customer SECTOR and, for no-record customers, the invoice rep (S5a)."""
+    df = _read_sql(queries.CUSTOMER_EXTRAS, "customer extras")
+    _validate(df, ["item_code", "bdm_name", "year_month", "customer_no", "sector",
+                   "no_record", "invoice_rep_code", "invoice_rep_name", "units"],
+              "customer extras")
+    logger.info("Loaded %s customer-extras rows | %s customers",
+                f"{len(df):,}", f"{df['customer_no'].nunique():,}")
+    return df
+
+
 def latest_batch_first_month() -> str | None:
     """First forecast month of the newest batch in dbo.forecast_output.
 
