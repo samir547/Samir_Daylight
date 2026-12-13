@@ -284,12 +284,14 @@ def test_writer_columns_include_layer_and_launch_name():
     assert {"layer", "launch_name"} <= set(loader._FORECAST_OUTPUT_COLS)
 
 
-def test_writer_blocks_launch_rows_until_s5c(tmp_path):
+def test_writer_accepts_launch_rows_in_a_channel_batch(tmp_path):
+    # Step S5c-A: launch rows are channel rows; a new product needs no baseline row.
     lines = launches.read_launches(write(tmp_path, "Launch X,D99,B2B,UK,2027-01,30,\n"))
     rows = loader.forecast_rows(launches.launch_rows(lines, FAMILY_MAP).assign(
         run_kind="forecast"), pd.Timestamp("2026-12-13"))
-    with pytest.raises(ValueError, match="S5c"):
-        loader.check_channel_batch(rows)
+    loader.check_channel_batch(rows)
+    with pytest.raises(ValueError, match="baseline rows only"):
+        loader.check_channel_batch(rows.assign(channel="ALL"))
 
 
 @pytest.mark.parametrize("change, message", [

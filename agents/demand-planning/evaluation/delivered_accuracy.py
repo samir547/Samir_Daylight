@@ -13,6 +13,9 @@ WHAT IS SCORED
   * Every month of a batch that has actuals. A month that is partial or has not
     ended is kept with month_complete = 0 and the view ignores it. The next
     cycle replaces it.
+  * A channel batch (Step S5c-A) is first added up to one row per item and month
+    (B2B, Website, EU groups, launch and promotion rows), so it scores exactly
+    like the ALL batch and the table key (run_date, item_code, year_month) holds.
   * Actuals exclude Amazon, like the forecast. A forecast item with no sales in a
     month scored an actual of 0: the training table has no zero rows.
 
@@ -56,6 +59,8 @@ logger = logging.getLogger(__name__)
 BASIS_DEVELOPMENT = "development"
 BASIS_PRODUCTION = "production"
 RETIRED_MODEL = "retired"
+# Launch (Step S8) and promotion (S10) rows: added to the baseline, never its label.
+LAYER_MODELS = ("Launch", "Promotion")
 
 # Months between the last training month and the first forecast month, minus one.
 DEVELOPMENT_HORIZON_OFFSET = -config.OFFSETS_FROM_TEST_END["TRAIN_END"]
@@ -91,6 +96,23 @@ def delivered_batches(forecast: pd.DataFrame) -> pd.DataFrame:
     df["first_forecast_month"] = df.groupby("run_date")["year_month"].transform("min")
     newest = df.groupby("first_forecast_month")["run_date"].transform("max")
     return df[df["run_date"] == newest].copy()
+
+
+def item_month_totals(batches: pd.DataFrame) -> pd.DataFrame:
+    """One row per run_date, item and month: channel, group and layer rows added up.
+
+    Family and model come from the largest baseline row, else the largest row (a new
+    product's launch). Baseline = any model but LAYER_MODELS: the model name is used,
+    not the layer column, so scoring still works before the layer migration is run.
+    An ALL batch has one row per item and month and passes through unchanged.
+    """
+    key = ["run_date", "item_code", "year_month"]
+    ranked = batches.assign(_layer=batches["model"].isin(LAYER_MODELS)).sort_values(
+        ["_layer", "yhat"], ascending=[True, False], kind="mergesort")
+    label = ranked.drop_duplicates(key)[key + ["first_forecast_month", "family", "model"]]
+    sums = batches.groupby(key, as_index=False)[["yhat", "yhat_lower", "yhat_upper"]].sum(
+        min_count=1)
+    return sums.merge(label, on=key, how="left")
 
 
 def _retired_rows(batches: pd.DataFrame, actuals: pd.DataFrame,
@@ -141,7 +163,7 @@ def score_batches(
     all channels, and `development_run_dates` the run_dates present in
     dbo.forecast_accuracy. Touches no database, so it can be tested on frames.
     """
-    batches = delivered_batches(forecast)
+    batches = item_month_totals(delivered_batches(forecast))   # Step S5c-A
     actuals = item_actuals(raw)
     families = family_pool.build_successor_families(successor_map)
 

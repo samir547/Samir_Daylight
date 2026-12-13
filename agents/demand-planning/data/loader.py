@@ -333,57 +333,74 @@ _FORECAST_OUTPUT_COLS = ["item_code", "family", "year_month", "yhat", "yhat_lowe
                          "launch_name"]
 
 
+CHANNEL_GROUPS = ("Southern", "Northern", "Other")
+# What one item and month's baseline rows may look like in a channel batch: B2B and
+# Website, or B2B split into the three EU groups (rule 2) and Website.
+_BASELINE_SHAPES = {("B2B:", "Website:"),
+                    tuple(sorted([*(f"B2B:{g}" for g in CHANNEL_GROUPS), "Website:"]))}
+
+
 def check_channel_batch(batch: pd.DataFrame,
                         stated_total: pd.DataFrame | None = None) -> None:
-    """Reject a batch that would double count (schema-v2.md section 2).
+    """Reject a batch that would double count (schema-v2.md section 2, Step S5c-A).
 
-    A batch is all ALL rows or all channel rows; a channel batch has every
-    channel for each item and month; with `stated_total` (the ALL rows of the
-    same forecast) the channels must add up to it within 0.01. Rule 4 (one
-    run_date) holds because write_outputs stamps one. Rule 2 (Step S11): rows with
-    a channel_group are refused until Step S5c, so a written row is never split.
-    Layers (Steps S8, S10): a row has a launch_name if and only if it is a launch
-    row. Only baseline rows are written; launch and promotion rows are channel
-    rows and wait for Step S5c (rule 3 holds because no layer total is ever built).
+    1. A batch is all ALL rows or all channel rows. An ALL batch holds baseline
+       rows only, with no group: launch, promotion and group rows are channel rows.
+    2. A group (Southern, Northern, Other) only on EU B2B baseline rows; an item and
+       month has one B2B row or the three group rows, and one Website row.
+    3. No layer total is stored: a row has a launch_name if and only if it is a
+       launch row. Launch and promotion rows need no baseline row (a new product).
+    4. One run_date: write_outputs stamps one.
+    With `stated_total` (the ALL rows of the same forecast) the baseline rows must
+    add up to it within 0.01.
     """
-    layers = set(batch["layer"].astype(str)) if "layer" in batch.columns else {BASELINE_LAYER}
-    if layers - set(LAYERS):
-        raise ValueError(f"Batch rejected: unknown layer(s) {sorted(layers - set(LAYERS))}.")
-    if "launch_name" in batch.columns and "layer" in batch.columns and (
-            batch["launch_name"].notna() != (batch["layer"] == "launch")).any():
+    n = len(batch)
+    layer = batch["layer"].astype(str) if "layer" in batch else pd.Series([BASELINE_LAYER] * n,
+                                                                          index=batch.index)
+    group = batch["channel_group"] if "channel_group" in batch else pd.Series(
+        [None] * n, index=batch.index, dtype=object)
+    chan = batch["channel"].astype(str)
+    for label, values, known in (("layer", layer, LAYERS),
+                                 ("channel", chan, (ALL_CHANNELS, *FORECAST_CHANNELS)),
+                                 ("group", group.dropna().astype(str), CHANNEL_GROUPS)):
+        unknown = set(values) - set(known)
+        if unknown:
+            raise ValueError(f"Batch rejected: unknown {label}(s) {sorted(unknown)}.")
+    if "launch_name" in batch and (batch["launch_name"].notna() != (layer == "launch")).any():
         raise ValueError("Batch rejected: a launch_name on a baseline or promotion row, "
                          "or a launch row without a launch_name.")
-    if layers - {BASELINE_LAYER}:
-        raise ValueError(f"Batch rejected: it holds {sorted(layers - {BASELINE_LAYER})} rows. "
-                         "These are channel rows and are not written until Step S5c "
-                         "(accuracy key and scorer); see launch_forecast.csv and "
-                         "promotion_forecast.csv.")
-    if "channel_group" in batch.columns and batch["channel_group"].notna().any():
-        raise ValueError("Batch rejected: it holds Southern/Northern/Other group rows "
-                         "(Step S11). These are channel rows and are not written until "
-                         "Step S5c; see channel_forecast.csv.")
-    found = set(batch["channel"].astype(str))
-    unknown = found - {ALL_CHANNELS, *FORECAST_CHANNELS}
-    if unknown:
-        raise ValueError(f"Batch rejected: unknown channel(s) {sorted(unknown)}.")
+    found = set(chan)
     if ALL_CHANNELS in found and found - {ALL_CHANNELS}:
         raise ValueError("Batch rejected: it mixes ALL rows and channel rows.")
     if found == {ALL_CHANNELS}:
+        if set(layer) - {BASELINE_LAYER} or group.notna().any():
+            raise ValueError("Batch rejected: an ALL batch holds baseline rows only, with no "
+                             "group. Launch, promotion and Southern/Northern/Other rows are "
+                             "channel rows (config.WRITE_CHANNEL_ROWS).")
         return
+    base = layer == BASELINE_LAYER
+    eu = batch["item_code"].astype(str).str.strip().str.startswith(
+        config.CHANNEL_GROUP_ITEM_PREFIXES)
+    misplaced = group.notna() & ~(base & (chan == "B2B") & eu)
+    if misplaced.any():
+        raise ValueError(f"Batch rejected: a Southern/Northern/Other group on "
+                         f"{int(misplaced.sum())} row(s) that are not EU B2B baseline rows, "
+                         f"e.g. {batch.loc[misplaced, 'item_code'].iloc[0]}.")
     key = ["item_code", "year_month"]
-    per_key = batch.groupby(key)["channel"].agg(lambda c: tuple(sorted(c)))
-    bad = per_key[per_key != tuple(sorted(FORECAST_CHANNELS))]
+    shape = (chan + ":" + group.fillna("").astype(str))[base].groupby(
+        [batch.loc[base, c] for c in key]).agg(lambda s: tuple(sorted(s)))
+    bad = shape[~shape.map(lambda s: s in _BASELINE_SHAPES)]
     if not bad.empty:
-        raise ValueError(f"Batch rejected: {len(bad)} item-month(s) have a channel missing "
-                         f"or repeated, e.g. {bad.index[0]} has {bad.iloc[0]}.")
+        raise ValueError(f"Batch rejected: {len(bad)} item-month(s) have a channel or group "
+                         f"missing or repeated, e.g. {bad.index[0]} has {bad.iloc[0]}.")
     if stated_total is not None:
-        summed = batch.groupby(key)["yhat"].sum()
+        summed = batch[base].groupby(key)["yhat"].sum()
         total = stated_total.groupby(key)["yhat"].sum()
         diff = (summed.reindex(total.index.union(summed.index)).fillna(0)
                 - total.reindex(total.index.union(summed.index)).fillna(0)).abs()
         if (diff > 0.01).any():
-            raise ValueError(f"Batch rejected: B2B + Website differs from the stated total "
-                             f"on {(diff > 0.01).sum()} item-month(s).")
+            raise ValueError(f"Batch rejected: the baseline B2B + Website rows differ from the "
+                             f"stated total on {(diff > 0.01).sum()} item-month(s).")
 
 
 def forecast_rows(forecast_df: pd.DataFrame, run_date) -> pd.DataFrame:
@@ -429,7 +446,13 @@ def write_outputs(forecast_df: pd.DataFrame, metrics_df: pd.DataFrame,
     run_date = pd.Timestamp.utcnow().tz_localize(None)
     out = forecast_rows(forecast_df, run_date) if not forecast_df.empty else forecast_df
     if not out.empty:
-        check_channel_batch(out, stated_total)   # before any connection is opened
+        total = None if stated_total is None else forecast_rows(stated_total, run_date)
+        check_channel_batch(out, total)   # before any connection is opened
+        counts = out.groupby(["layer", "channel"]).size()
+        logger.info("Writing %s batch: %s rows; per layer and channel: %s",
+                    "an ALL" if (out["channel"] == ALL_CHANNELS).all() else "a channel",
+                    f"{len(out):,}", ", ".join(f"{lay}/{ch} {k:,}"
+                                               for (lay, ch), k in counts.items()))
 
     engine = _get_engine()
     with engine.begin() as conn:

@@ -301,12 +301,17 @@ def test_default_write_has_a_null_group():
     loader.check_channel_batch(rows)
 
 
-def test_writer_refuses_group_rows():
+def test_writer_accepts_group_rows_on_eu_b2b_only():
+    # Step S5c-A: group rows are written in a channel batch, on EU B2B baseline rows.
     by_channel = channel.split_by_channel(forecast_frame(), WEB)
     out = channel.split_by_group(by_channel, group_shares_frame())
     rows = loader.forecast_rows(out.assign(run_kind="forecast"), pd.Timestamp("2026-12-13"))
-    with pytest.raises(ValueError, match="Southern/Northern"):
-        loader.check_channel_batch(rows)
+    loader.check_channel_batch(rows, stated_total=forecast_frame().rename(
+        columns={"ds": "year_month"}).assign(channel="ALL"))
+    website = rows.index[rows["channel"] == "Website"][0]
+    with pytest.raises(ValueError, match="EU B2B baseline"):
+        loader.check_channel_batch(rows.assign(channel_group=rows["channel_group"].where(
+            rows.index != website, "Southern")))
 
 
 def test_schema_knows_channel_group():

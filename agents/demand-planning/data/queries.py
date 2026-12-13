@@ -149,8 +149,9 @@ WHERE run_date = (SELECT MAX(run_date) FROM dbo.forecast_output)
 
 # ── Delivered-forecast scoring (evaluation/delivered_accuracy.py) ─────────────
 # Same model filter as dbo.vw_forecast_output_latest: what the business received.
-# 'Launch' (Step S8) and 'Promotion' (S10): no such rows are written before Step S5c,
-# which must sum layers per item and month before scoring (schema-v2.md section 3).
+# 'Launch' (Step S8) and 'Promotion' (S10) rows are written in channel batches (Step
+# S5c-A); the scorer adds every row of an item and month up before scoring. No layer
+# or channel column is read, so this runs before the forecast_output migrations.
 DELIVERED_FORECASTS = """
 SELECT item_code, family, year_month, yhat, yhat_lower, yhat_upper, model, run_date
 FROM dbo.forecast_output

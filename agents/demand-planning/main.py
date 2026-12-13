@@ -369,6 +369,21 @@ def add_horizon(forecast_df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def db_batch(forecast_df: pd.DataFrame,
+             channel_rows: list[pd.DataFrame]) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+    """What --write-db writes (Step S5c-A): (rows, the total they must add up to).
+
+    config.WRITE_CHANNEL_ROWS off: the ALL rows, no total. On: the channel, group,
+    launch and promotion rows, never the ALL rows (E13); the ALL rows are returned
+    as the total the baseline rows are checked against.
+    """
+    fc = forecast_df.assign(run_kind="forecast")
+    if not config.WRITE_CHANNEL_ROWS or fc.empty:
+        return fc, None
+    rows = pd.concat([f for f in channel_rows if not f.empty], ignore_index=True)
+    return rows.assign(run_kind="forecast"), fc
+
+
 def main() -> int:
     args = parse_args()
 
@@ -804,6 +819,7 @@ def main() -> int:
                 else benchmark.build_comparison(test_df, bdm_df, prepared, series_meta))
 
     # ── 7. Save outputs ───────────────────────────────────────────────────────
+    channel_rows: list[pd.DataFrame] = []      # written only with WRITE_CHANNEL_ROWS
     if not test_df.empty:
         path = config.OUTPUT_DIR / "test_validation.csv"
         _fmt_ds(test_df).to_csv(path, index=False)
@@ -819,8 +835,8 @@ def main() -> int:
         _fmt_ds(forecast_df).to_csv(path, index=False)
         logger.info("Forecast results → %s", path)
 
-        # Step S5b (N-05, Q14 ASSUMED): B2B and Website rows, for review only.
-        # The database still gets the ALL rows above until Step S5c.
+        # Step S5b (N-05, Q14 ASSUMED): B2B and Website rows. Written to the
+        # database instead of the ALL rows only with WRITE_CHANNEL_ROWS (Step S5c-A).
         shares = channel.website_shares(tagged, forecast_df["item_code"].unique(),
                                         family_map, config.TRAIN_END)
         shares.to_csv(config.OUTPUT_DIR / "channel_shares.csv", index=False)
@@ -838,8 +854,8 @@ def main() -> int:
                     "share levels: %s", shares["share_level"].value_counts().to_dict(),
                     group_shares["share_level"].value_counts().to_dict())
 
-        # Step S8 (N-06, X-01, X-02; Q8 ASSUMED): launch rows from the file, for
-        # review only. Not written to the database until Step S5c (channel batches).
+        # Step S8 (N-06, X-01, X-02; Q8 ASSUMED): launch rows from the file.
+        # Written to the database only in a channel batch (WRITE_CHANNEL_ROWS).
         launch_df = add_horizon(launches.launch_rows(launch_lines, family_map))
         _fmt_ds(launch_df).to_csv(config.OUTPUT_DIR / "launch_forecast.csv", index=False)
         launches.find_issues(launch_lines, forecast_df, by_channel).to_csv(
@@ -848,13 +864,15 @@ def main() -> int:
                     len(launch_df))
 
         # Step S10 (N-06; Q4, Q18 ASSUMED): promotion rows from the file, extra on
-        # top of the baseline, for review only. Not written until Step S5c.
+        # top of the baseline. Written only in a channel batch, like launch rows.
         promo_df = add_horizon(promotions.promotion_rows(promo_lines, family_map))
         _fmt_ds(promo_df).to_csv(config.OUTPUT_DIR / "promotion_forecast.csv", index=False)
         promotions.find_issues(promo_lines, by_channel, launch_lines).to_csv(
             config.OUTPUT_DIR / "promotion_issues.csv", index=False)
         logger.info("Promotion rows → promotion_forecast.csv (%s rows), issues → "
                     "promotion_issues.csv", len(promo_df))
+        channel_rows = [by_group.assign(layer="baseline", launch_name=None),
+                        launch_df, promo_df]
 
     if not metrics_df.empty:
         path = config.OUTPUT_DIR / "model_metrics.csv"
@@ -870,9 +888,8 @@ def main() -> int:
         save_component_plots(models, config.OUTPUT_DIR / "plots")
 
     if args.write_db:
-        fc = forecast_df.copy()
-        fc["run_kind"] = "forecast"
-        loader.write_outputs(fc, metrics_df)
+        rows, total = db_batch(forecast_df, channel_rows)
+        loader.write_outputs(rows, metrics_df, stated_total=total)
 
     # ── 8. Console summary ────────────────────────────────────────────────────
     print_summary(metrics_df, forecast_df, bench_df)
