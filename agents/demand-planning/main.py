@@ -59,7 +59,7 @@ import config
 from data import loader
 from preprocessing import (
     prepare, scope, family, family_pool, demand_classification, model_routing, channel,
-    colour_pool, launches,
+    colour_pool, launches, substitutions,
 )
 from analysis.month_completeness import (
     latest_complete_month, latest_elapsed_complete_month,
@@ -409,6 +409,7 @@ def main() -> int:
     try:
         colour_groups = colour_pool.read_groups(config.COLOUR_GROUPS_PATH)
         launch_lines = launches.read_launches(config.LAUNCHES_PATH)
+        sub_lines = substitutions.read_substitutions(config.SUBSTITUTIONS_PATH)
     except ValueError as err:
         logger.error("%s. Stopping with exit 2: nothing was loaded or forecast.", err)
         return 2
@@ -444,6 +445,7 @@ def main() -> int:
     # Step S8: the window is known only now (in --production it follows the data).
     try:
         launches.check_horizon(launch_lines, config.FORECAST_START, config.FORECAST_END)
+        substitutions.check_against_map(sub_lines, successor)    # Step S9
     except ValueError as err:
         logger.error("%s. Stopping with exit 2: nothing was forecast or written.", err)
         return 2
@@ -529,7 +531,15 @@ def main() -> int:
     # extended (not rewritten) so scope.py needs no change — eligibility is
     # decided on each family's CURRENT codes, which are what active_products
     # actually lists.
-    families = family_pool.build_successor_families(successor)
+    # Step S9 (X-03; Q8, Q17 ASSUMED): file pairs join the DB map; live old codes
+    # stay current. Empty file = no change.
+    successor_used, sub_issues = substitutions.merge_with_map(successor, sub_lines)
+    sub = substitutions.apply(family_pool.build_successor_families(successor_used),
+                              sub_lines, config.FORECAST_START)
+    sold = set(prepared.loc[prepared["y"] > 0, "item_code"].astype(str).str.strip())
+    pd.concat([sub_issues, substitutions.find_issues(sub_lines, sold, launch_lines)],
+              ignore_index=True).to_csv(config.OUTPUT_DIR / "substitution_issues.csv", index=False)
+    families = sub.families
     # Step S6 (N-04, Q5 ASSUMED): colour groups join as extra families, so the
     # steps below treat them like pooled successor families. Empty file = no change.
     known = {str(c).strip() for frame in (prepared, active, master)
@@ -538,7 +548,8 @@ def main() -> int:
                                     set(channel_mismatch_excluded))
     colour.issues.to_csv(config.OUTPUT_DIR / "colour_group_issues.csv", index=False)
     families = colour.families
-    pooled = family_pool.pool_for_training(prepared, families, active, bdm_df)
+    pooled = family_pool.pool_for_training(prepared, families,
+                                           substitutions.active_with(active, sub), bdm_df)
 
     # Demand classification + model routing, computed HERE — before scope — because
     # step 4 below now uses the routing to keep Prophet away from the Naive-routed
@@ -557,7 +568,7 @@ def main() -> int:
         # no route depends on it, so a briefly stale file is a slightly
         # less useful diagnostic and never a wrong forecast.
         fitted_items=model_routing.fitted_items_from_metrics(config.OUTPUT_DIR),
-        successor_map=successor,
+        successor_map=successor_used,
     )
 
     # ── 4. Scope ──────────────────────────────────────────────────────────────
@@ -689,7 +700,7 @@ def main() -> int:
     # forward forecast has no such constraint and uses the freshest mix
     # (`forward_ratio`). See family_pool.compute_split_ratios.
     successor_ratios = family_pool.compute_split_ratios(
-        families, pooled.eligible - colour.keys, prepared)
+        families, pooled.eligible - colour.keys, prepared, split_start=sub.split_start)
     colour_ratios = colour_pool.share_ratios(colour, pooled.eligible, prepared,
                                              config.TRAIN_END)
     colour_ratios.to_csv(config.OUTPUT_DIR / "colour_split_ratios.csv", index=False)
@@ -698,7 +709,7 @@ def main() -> int:
     test_df     = family_pool.split_forecast(test_df, families, split_ratios, prepared,
                                              basis=family_pool.BASIS_TEST)
     forecast_df = family_pool.split_forecast(forecast_df, families, split_ratios,
-                                             basis=family_pool.BASIS_FORWARD)
+                                             basis=family_pool.BASIS_FORWARD, live=sub.live)
     metrics_df  = family_pool.split_metrics(metrics_df, test_df, split_ratios,
                                             basis=family_pool.BASIS_TEST)
 
@@ -754,7 +765,7 @@ def main() -> int:
     # produced the number being split. Recomputing them here would risk two
     # different splits of the same family in one output file.
     naive_df = family_pool.split_forecast(naive_df, families, split_ratios,
-                                          basis=family_pool.BASIS_FORWARD)
+                                          basis=family_pool.BASIS_FORWARD, live=sub.live)
     naive_df = family.enrich(naive_df, family_map)
 
     # Same call, the OTHER basis — BASIS_TEST, because this frame gets scored

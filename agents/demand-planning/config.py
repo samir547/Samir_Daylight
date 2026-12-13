@@ -369,6 +369,11 @@ LAUNCHES_PATH = Path(__file__).parent / "data" / "launches.csv"
 # Location = SKU-prefix region (Q9). A launch line's location must equal it.
 SKU_PREFIX_LOCATIONS = {"D": "UK", "E": "EU", "U": "US", "A": "AU"}
 
+# ── Substitutions (Step S9, X-03; Q8 and Q17 ASSUMED) ─────────────────────────
+# One CSV: old_item_code,new_item_code,takeover_month,old_last_month,notes. Lines add
+# pairs to dbo.product_successor_map. Committed with a header only: no change.
+SUBSTITUTIONS_PATH = Path(__file__).parent / "data" / "substitutions.csv"
+
 # FORECAST_OUTPUT_DIR (env) lets a scheduled run write each cycle's CSVs to its
 # own folder (run_forecast_cycle.sh does this); unset = ./output as before.
 OUTPUT_DIR = Path(os.getenv("FORECAST_OUTPUT_DIR") or (Path(__file__).parent / "output"))
