@@ -19,7 +19,7 @@ def test_production_window_trains_to_the_anchor():
     }
 
 
-def test_both_modes_forecast_the_same_months():
+def test_both_modes_start_together_and_production_runs_24_months():
     dev, prod = propose("2026-12"), propose("2026-12", production=True)
     assert (dev["FORECAST_START"], dev["FORECAST_END"]) == ("2027-01", "2027-06")
     assert (prod["FORECAST_START"], prod["FORECAST_END"]) == ("2027-01", "2028-12")

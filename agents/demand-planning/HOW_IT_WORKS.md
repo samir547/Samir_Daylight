@@ -35,9 +35,13 @@ monthly forecast** that supplies a statistical view of demand alongside the BDM
 view — not to replace the BDMs. The client's stated priority is **volume-weighted
 accuracy (WAPE)**, not winning item-by-item against the BDMs.
 
-What the system produces: for each forecastable item, six monthly quantities
-(`yhat`) with a lower/upper band, tagged with the model that produced them and
-the item's Product Family, appended to Azure SQL for Power BI.
+What the system produces: for each forecastable item, 24 monthly quantities
+(`yhat`) in production (six in development runs) with a lower/upper band, tagged
+with the model that produced them and the item's Product Family, appended to
+Azure SQL for Power BI. Months 13–24 are flagged `is_unvalidated`: no back-test
+covers them. The item forecast is also split by share into B2B and Website, and
+for EU (E-prefix) items the B2B part into Southern / Northern / Other; launch and
+promotion layers can be added from input files (§5.10).
 
 What it deliberately does **not** do:
 
@@ -47,13 +51,13 @@ What it deliberately does **not** do:
 | Retired products | No forecast needed; their demand is carried by their successors (see pooling). |
 | Items with too little history or too few sales events | Blocked, with a recorded reason, rather than given a number that would be a guess. |
 | Per-BDM forecasts | BDM is sales-credit attribution (who earns commission), not a demand driver. Splitting an item's demand by BDM models an accounting split. BDM remains reporting context only. |
-| Price, promotion, stock-out or event effects | Not modelled (no such inputs are loaded). |
+| Price, promotion, stock-out or event effects | Not learnt from history. Promotions and launches can be entered as separate layers (§5.10); the baseline still contains past promotions and the yearly Oct–Dec peak, which repeats every year and is treated as seasonality. |
 
 ## 2. Architecture and data flow
 
 ```
    dbo.INVOICES_TEMP  (raw invoice lines; refreshed by an EXTERNAL process)
-          │  + CUSTOMERS (BDM attribution), Territory (channel, BDM code), BDM (region)
+          │  + CUSTOMERS (BDM attribution, Amazon channel), Territory (BDM code), BDM (region)
           ▼
    database/build_training_data.py    DROP + rebuild  dbo.forecast_training_data
           │                            (item × BDM × region × month; qty + txn count)
@@ -64,9 +68,11 @@ What it deliberately does **not** do:
      2  window --production: latest COMPLETE, fully elapsed month → all windows
                --auto-window: development equivalent (month_completeness)
      3  detect channel-mismatch items (demand moved to Amazon)          → Blocked
-     4  drop Amazon-channel rows
+     4  drop Amazon-channel rows; tag the rest B2B / Website / Intercompany
+               (customer sector, rep's Territory channel; read-only lookups)
      5  aggregate to item × month  (BDM and region dropped from the grain here)
-     6  pool retired + successor codes into "families" for training
+     6  pool retired + successor codes into "families" for training, plus any
+               colour groups and substitutions from the input files
      7  scope: active list → ≥ 24 months history → (optional) A-rated only
      8  classify each item's demand (Syntetos-Boylan) and route it
                Prophet │ Naive-3mo │ Naive-12mo │ Blocked
@@ -74,11 +80,16 @@ What it deliberately does **not** do:
     10  split family forecasts back to real item codes (two ratios — see §5.7)
     11  tag Product Family; development runs also score the test window and
                compare with BDM and prior-year
-    12  write CSVs; --write-db → one transaction (schema check + inserts)
+    11a split by share into B2B / Website (EU B2B into Southern / Northern /
+               Other); launch and promotion rows from the input files
+    12  write CSVs; --write-db → one transaction (schema check + inserts):
+               ALL rows, or channel/group/layer rows if WRITE_CHANNEL_ROWS
           ▼
    dbo.forecast_output  (append-only, run_date stamped; development runs also
           │              write dbo.forecast_accuracy)
-          ├─▶ dbo.vw_forecast_output_latest  (MAX(run_date))  →  Power BI
+          ├─▶ dbo.vw_forecast_output_latest  (MAX(run_date), first 6 months,
+          │                                    rows summed per item and month)  →  Power BI
+          ├─▶ dbo.vw_forecast_output_detail  (MAX(run_date), all 24 months, by channel/layer)
           ▼
    evaluation/delivered_accuracy.py   next cycle, once actuals have arrived
           ▼
@@ -94,8 +105,8 @@ scope filtering, benchmarking and the CSV writers never see the machinery.
 | Source | Used for | Notes |
 |---|---|---|
 | `dbo.INVOICES_TEMP` | Raw sales | Over 330,000 invoice lines (mid-2026). **`Date` and `Qty` are strings.** Refreshed by a process outside this repo. |
-| `dbo.CUSTOMERS` | BDM attribution (customer → BDM) and channel | ~95% of invoice lines attribute to a BDM; the rest become `Unattributed` |
-| `dbo.Territory` | BDM code, channel (`Amazon` etc.) | `CUSTOMERS.BDM = Territory.Department` |
+| `dbo.CUSTOMERS` | BDM attribution (customer → BDM), the Amazon channel (`CUSTOMERS.CHANNEL`) and intercompany (`CUSTOMERS.SECTOR = 'INT'`) | ~95% of invoice lines attribute to a BDM; the rest become `Unattributed` |
+| `dbo.Territory` | BDM code; the rep's channel (`B2B` / `Web`) and territory group (Southern / Northern Europe) for the channel tag | `CUSTOMERS.BDM = Territory.Department`. Invoices with no `CUSTOMERS` record use the invoice rep |
 | `dbo.BDM` | BDM manual forecasts (wide Jan–Dec per planning year), rating (A–E, N), region, and the active-product list | Holds more than one planning year at once (2026 and 2027) |
 | `dbo.[MASTER RODUCT TABLE]` | Product Family (reporting tag) | Table name is misspelled in the live DB |
 | `dbo.product_successor_map` / `product_successor_review` | Old → new code pairings, status, confirmed changeover date | Many-to-many; see §5.5 |
@@ -117,9 +128,10 @@ A = Australia).
   regular items, including a hard Apr–Jun trough (genuine months in that
   trough routinely run at 52–70% of their own trailing median). Prophet's yearly
   seasonality earns its keep on those items.
-- **Channel is tagged.** Amazon rows carry `channel = 'Amazon'` from the
-  Territory table across all Amazon BDM codes, so exclusion needs no per-code
-  list and self-maintains as codes are added.
+- **Channel is tagged.** Amazon rows carry `channel = 'Amazon'` from
+  `CUSTOMERS.CHANNEL` (copied into the training table), so exclusion needs no
+  per-code list. B2B and Website come from the Territory channel of the
+  customer's rep (§5.10).
 - **Good BDM attribution coverage (~95%)** and an authoritative region source.
 - **Successor map exists.** Product changeovers are recorded, with status and (for
   the forecast-relevant families) confirmed changeover dates, which allows
@@ -166,8 +178,8 @@ for anchor 2026-09:
 |---|---|---|
 | Training | `2018-01` → anchor −6 (→ 2026-03) | `2018-01` → anchor (→ 2026-09) |
 | Test (held-out accuracy check) | −5 → 0 (2026-04 → 2026-09) | None |
-| Forward forecast | +1 → +6 (2026-10 → 2027-03) | +1 → +6 (2026-10 → 2027-03) |
-| Horizon, last training month to forecast month | 7 to 12 months | 1 to 6 months |
+| Forward forecast | +1 → +6 (2026-10 → 2027-03) | +1 → +24 (2026-10 → 2028-09) |
+| Horizon, last training month to forecast month | 7 to 12 months | 1 to 24 months (13 to 24 flagged `is_unvalidated`) |
 
 **Production** is what the monthly cycle runs. The test window belongs to choosing
 models and settings; in production the models see all the data and accuracy is
@@ -188,9 +200,11 @@ reference `--require-roll` compares against.
 
 ### 5.2 Load
 
-Five inputs, each cached to CSV so `--cached` runs never touch the database:
+Seven inputs, each cached to CSV so `--cached` runs never touch the database:
 training data, BDM forecasts, active products, master product table, successor
-map. `forecast_training_data` is already monthly-aggregated; it is not the raw
+map, and two read-only lookups for the channel tag (Territory, and customer
+sector and invoice rep per customer, item and month). The customer lookup is the
+slowest pull (about 3 minutes in December 2026). `forecast_training_data` is already monthly-aggregated; it is not the raw
 invoice table, so quote its row counts separately.
 
 ### 5.3 Exclusions
@@ -323,7 +337,48 @@ later (`--force` overrides). The output tables are then created if absent, their
 columns are validated against the expected layout, and the inserts happen in **one
 transaction** — a failure leaves nothing behind. Production has nothing to insert
 into `forecast_accuracy`. `--write-db` is refused when combined with `--item`,
-`--cached` or `--pilot`.
+`--cached` or `--pilot`. A missing column stops the write; the columns added
+since 2026-12 come from `database/migrations/`, run by hand first (README §4c).
+
+### 5.10 Channels, EU groups and layers (change request, December 2026)
+
+Built in response to the business's feedback. Each part is either a share split,
+which adds rows to files and leaves the item forecast unchanged, or **off / empty
+by default**. Rules the business has not confirmed are marked ASSUMED in
+`config.py`, each in one place.
+
+- **Channel tag** (`preprocessing/channel.py`). Each history row is Amazon
+  (unchanged), Intercompany (`CUSTOMERS.SECTOR` 'INT'), Website or B2B (the
+  Territory channel of the customer's current rep), else Unclear with a reason.
+  Intercompany stays in training unless `EXCLUDE_INTERCOMPANY_FROM_TRAINING` is on.
+- **B2B and Website.** Website history is thin (in December 2026, 110 of 336
+  items with Website sales had six months or fewer), so Website is not modelled
+  separately: Website = item forecast × Website share (own share if the item sold
+  on the Website in 6 of the last 24 months, else its product family's, else the
+  overall share, over the last 12 months). B2B = the rest. Rows add up to the item
+  forecast exactly (`channel_forecast.csv`).
+- **EU Southern / Northern / Other.** For E-prefix items, the B2B forecast is
+  split by the same share rule, by the Territory group of the customer's rep.
+- **Colour variants** (`data/colour_groups.csv`, empty). Listed colours are
+  forecast once as a group and split back by share, like successor families.
+- **Launch layer** (`data/launches.csv`, empty). New-product lines (positive, no
+  baseline) and cannibalisation lines (negative, on existing items) under a
+  launch name, per channel, location and month.
+- **Promotion layer** (`data/promotions.csv`, empty). Extra units on top of the
+  baseline. The baseline still contains past promotions, so only the part beyond
+  the usual should be entered.
+- **Substitutions** (`data/substitutions.csv`, empty). Old → new code pairs added
+  to the successor map, with a takeover month, overlap and chains. A new code
+  shares the family forecast equally until it has three months of its own sales.
+- **Writing.** With `WRITE_CHANNEL_ROWS` off (default) a batch is one ALL row per
+  item and month, as before. On, it holds channel, group and layer rows instead,
+  never both. `vw_forecast_output_latest` sums them back to one row per item and
+  month, so Power BI sees the same 9 columns. Delivered scoring also sums them back
+  before scoring, so accuracy stays at item level.
+- **Not built.** Cleaning of promotion effects and calendar spikes from the
+  baseline. Measured: the Oct–Dec peak is 30–35% of each year's units every year,
+  so it is seasonality, and one-off excess is under 2% of units. Accuracy by
+  channel or EU group is not built either.
 
 ---
 
@@ -520,8 +575,8 @@ Ordered by how much they should influence a decision to rely on the numbers.
 | # | Issue | Impact | Status / suggested next step |
 |---|---|---|---|
 | 1 | **BDM benchmark is not like-for-like.** The BDM sheet includes Amazon; the model's actuals and forecasts exclude it. Amazon is ≈ 24% of the Apr–Sep BDM plan (≈ 24.6k vs 76.1k non-Amazon units). `evaluation/benchmark.py` sums BDM across all codes with no Amazon filter. | Any "model vs BDM" claim is invalid; BDM wins are overstated | **Parked by decision** — Amazon and non-Amazon are treated as separate concerns. Fix: exclude Amazon BDM codes from the BDM leg, or add Amazon to the model scope. Meanwhile label the Power BI series "excl. Amazon" and never place it unfiltered beside the BDM measure. |
-| 2 | **Prophet forecasts near zero for items that are selling, because its fitted trend goes negative and the result is clipped to 0.** This is not a pooling problem as previously recorded. `UN1350` is not pooled and sold 539 units in Apr–Sep 2026, yet its forecast is 0: its fitted trend is already −10.6 at the end of training even when trained to 2026-09. `D35480` has a split ratio of 1.0, so the split is not the cause either: its family's raw forecast is already about 0. | Items appear to have stopped selling in Power BI. Production mode reduces this but does not remove it: all-zero items fall from 20 to 6 on the 2026-09 data. Trailing six months against the six-month forecast, trained to 2026-03 → to 2026-09: `UN1350` 539 units, 0 → 0; `U35231` 182, 0 → 0; `DN1180` 52, 0 → 0; `D35480` 115, 1.2 → 51.7. | **Open, fix not built.** Options include routing an item to a trailing average when its fitted trend is not positive, or a floor. Either changes forecasts and needs its own validation. |
-| 3 | **24% of routed items get no forecast** (64 of 266): retired, short history, too few sale events, or Amazon-migrated. | Gaps in coverage; planners may read blank as zero | By design, with reasons. Surface the blocked list and reasons in Power BI so absence is not misread. |
+| 2 | **Prophet forecasts near zero for items that are selling, because its fitted trend goes negative and the result is clipped to 0.** This is not a pooling problem as previously recorded. `UN1350` is not pooled and sold 539 units in Apr–Sep 2026, yet its forecast is 0: its fitted trend is already −10.6 at the end of training even when trained to 2026-09. `D35480` has a split ratio of 1.0, so the split is not the cause either: its family's raw forecast is already about 0. | Items appear to have stopped selling in Power BI. Production mode reduces this but does not remove it: all-zero items fall from 20 to 6 on the 2026-09 data. Trailing six months against the six-month forecast, trained to 2026-03 → to 2026-09: `UN1350` 539 units, 0 → 0; `U35231` 182, 0 → 0; `DN1180` 52, 0 → 0; `D35480` 115, 1.2 → 51.7. Over 24 months (anchor 2026-11) it grows: 31 items are forecast 0 at month 24 and 37 reach 0 in some month. | **Open, fix not built.** Options include routing an item to a trailing average when its fitted trend is not positive, or a floor. Either changes forecasts and needs its own validation. |
+| 3 | **About 20% of routed items get no forecast** (55 of 272, anchor 2026-11): retired, short history, too few sale events, or Amazon-migrated. | Gaps in coverage; planners may read blank as zero | By design, with reasons. Surface the blocked list and reasons in Power BI so absence is not misread. |
 | 4 | **Under-forecast bias of ~10% overall; Naive-3mo −70%.** | Consistent shortfall against actuals | Training to the anchor helps only partly: near the anchor bias improved by 4–5 points, but over a full six months by 0.2–2.5, and it reached −9.7% (§7.5). Most of it is likely growth the history does not capture. Naive-3mo should be shown as low-confidence. |
 | 5 | **Phase 0 sign-offs pending with the client (Samir)**: (a) *Australia regression* — AU Prophet win-rate vs BDM was 30.5% (n = 59), the lowest region; hybrid routing already moved 40% of AU items off Prophet; the remainder are ~82% Erratic and carry about half the volume of non-AU items — a demand-pattern mismatch, not a data-sparsity problem; (b) *adaptive vs fixed seasonality* — untouched; (c) *benchmark-window alignment* — deliberately unchanged. | Methodology not formally signed off | Needs client decision. Note the AU win-rate carries the issue-1 caveat. |
 | 6 | **`CROSTON_MIN_OCCURRENCES = 10` is provisional.** It was reasoned for a Croston fit; the route is now arithmetic, which needs no such floor. | Possibly blocks items that a trailing average could serve, or admits ones it should not | Decide whether an occurrence floor belongs on the naive route at all. Lowering it is a scope change. |
@@ -533,12 +588,12 @@ Ordered by how much they should influence a decision to rely on the numbers.
 | 12 | **"Rating N" is undefined**; **~34% of the wider master table has no Product Family** (mostly Australian A-prefix SKUs). | Reporting dimensions incomplete | Obtain definitions / backfill from the client. |
 | 13 | **Test-window scoring is uneven**: 24% of fitted items are scored on fewer than six months. `n_test_months` exists but is not surfaced as a reliability flag. | Single-item MAPEs can mislead | Report medians and WAPE; add a reliability flag. |
 | 14 | **Upstream dependencies are outside this repo**: the `INVOICES_TEMP` refresh (and its string-typed dates), and the successor map's upkeep. | A stale or malformed refresh degrades every forecast | Agree ownership and a completion signal; add a post-refresh date-parse check. |
-| 15 | **Test coverage is partial.** `tests/` covers windows, the calendar gate, the duplicate check and delivered scoring, but not routing, `family_pool` split-back or `month_completeness` calibration. Some experiment scripts no longer run on current code. | Regressions in modelling rely on manual review and reconciliation | Add unit tests for `model_routing` and `family_pool`; consider a swap-table build so readers are not blocked during the rebuild. |
+| 15 | **Test coverage is partial.** `tests/` covers windows, the calendar gate, the duplicate check, delivered scoring, accuracy by lag, back-test capture, the 24-month horizon, the naive window, the channel tag and splits, EU groups, colour groups, launches, promotions, substitutions and channel batch writing, but not routing, `family_pool` split-back or `month_completeness` calibration. Some experiment scripts no longer run on current code. | Regressions in modelling rely on manual review and reconciliation | Add unit tests for `model_routing` and `family_pool`; consider a swap-table build so readers are not blocked during the rebuild. |
 | 16 | **Naive bands are fixed empirical ratios, not prediction intervals.** | Intervals for Naive routes are not comparable to Prophet's | Present as indicative ranges only. |
 | 17 | **Seasonal peak accuracy** (Q4 ramp) is a known weak spot across methods in the sister Amazon workstream; not separately measured here. | Peak-season misses are the costliest | Measure peak-month error explicitly in the next review. |
 | 18 | **Credentials**: a database password has been present in earlier project history and must be rotated before production. | Security | Rotate; use a least-privilege login. |
 | 19 | **Cosmetic**: the routing report warns `model_metrics.csv not found` when run against a fresh per-run folder. A 2-unit June discrepancy in training-table reconciliation is uninvestigated. | None material | Low priority. |
-| 20 | **Amazon is not forecast here.** The Amazon forecast (Vendor Central sell-out, separate agents) needs a `channel` discriminator before the two can be merged into one output. | Total-company demand view is incomplete | Pending the Amazon workstream. |
+| 20 | **Amazon is not forecast here.** The Amazon forecast (Vendor Central sell-out, separate agents) is separate. `dbo.forecast_output` now has a `channel` column (ALL, B2B, Website), which an Amazon channel could join later. | Total-company demand view is incomplete | Pending the Amazon workstream. |
 | 21 | **Deferred: pre-save guard.** Nothing yet checks a batch for plausibility before it reaches Power BI, and a bad batch is immediately current. | A wrong batch would be published without warning | **Not built; awaiting agreement with Samir** on the bands, the EU uplift basis and AU handling. Design and calibration findings: §9.1. |
 | 22 | **Prophet's `yhat_lower` / `yhat_upper` are not reproducible.** Nothing seeds the uncertainty sampling, so two runs on the same data differ on roughly 280 lower and 920 upper bounds out of 1,212 rows, by up to about 75 units. `yhat` is identical. | Bands move between identical runs; compare `yhat` when checking for regressions | Accepted. Seeding would be a small change if it ever matters. |
 
