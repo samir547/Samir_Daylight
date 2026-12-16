@@ -107,6 +107,7 @@ MIN_RATIO_MONTHS = 3
 SPLIT_NA = "na"                     # singleton, or a one-for-one rename
 SPLIT_OBSERVED = "observed_mix"     # ratios from trailing item-level actuals
 SPLIT_EQUAL = "equal_fallback"      # too little post-changeover history
+SPLIT_NOT_LIVE = "not_live"         # S9: outside the code's live months in the substitutions file
 
 # Which of the two ratios (see compute_split_ratios) a frame was split with.
 BASIS_TEST = "test"                 # test_ratio — for anything scored on the test window
@@ -510,6 +511,7 @@ def _ratios_as_of(
     act: pd.DataFrame,
     cutoff: pd.Timestamp | None,
     label: str,
+    split_start: Mapping[str, pd.Timestamp] | None = None,
 ) -> pd.DataFrame:
     """
     Split ratios computed from actuals no later than `cutoff` (None = all data).
@@ -538,7 +540,8 @@ def _ratios_as_of(
             continue
 
         fam_act = act[act["item_code"].isin(current)]
-        post = _post_changeover(fam_act, families.changeover_by_family.get(key, pd.NaT))
+        start = (split_start or {}).get(key, families.changeover_by_family.get(key, pd.NaT))
+        post = _post_changeover(fam_act, start)
 
         months_sold = (
             post[post["y"] > 0].groupby("item_code")["ds"].nunique()
@@ -591,9 +594,14 @@ def compute_split_ratios(
     families: SuccessorFamilies,
     eligible: frozenset[str],
     item_actuals: pd.DataFrame,
+    split_start: Mapping[str, pd.Timestamp] | None = None,
 ) -> pd.DataFrame:
     """
     Each family's current codes and their share of family demand — TWICE.
+
+    `split_start` (Step S9): family_key -> takeover month from the substitutions
+    file. It replaces the DB changeover as the start of the post-changeover window
+    for those families only; the Prophet changepoint segment is not affected.
 
     WHY TWO RATIOS
     ──────────────
@@ -654,8 +662,8 @@ def compute_split_ratios(
     act["ds"] = pd.to_datetime(act["ds"])
 
     train_end = pd.Timestamp(config.TRAIN_END + "-01")
-    test = _ratios_as_of(families, eligible, act, train_end, BASIS_TEST)
-    forward = _ratios_as_of(families, eligible, act, None, BASIS_FORWARD)
+    test = _ratios_as_of(families, eligible, act, train_end, BASIS_TEST, split_start)
+    forward = _ratios_as_of(families, eligible, act, None, BASIS_FORWARD, split_start)
 
     out = (
         test.rename(columns={"ratio": "test_ratio", "method": "test_split_method"})
@@ -719,9 +727,15 @@ def split_forecast(
     item_actuals: pd.DataFrame | None = None,
     *,
     basis: str = BASIS_FORWARD,
+    live: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """
     Turn a family-keyed prediction frame back into a plain item_code frame.
+
+    `live` (Step S9): item_code, live_from, live_to (NaT = open) for codes in the
+    substitutions file. Outside its live months a code gets ratio 0 and
+    split_method 'not_live'; the live codes' ratios are rescaled to sum to 1 in
+    that month (equal if they all have 0), so the family total is unchanged.
 
     * singleton families  — passthrough; the code is already correct
     * one-for-one renames — relabelled, ratio 1.0, no ratio maths
@@ -766,6 +780,8 @@ def split_forecast(
     pooled = pooled.rename(columns={"item_code": "family_key"}).merge(
         ratios, on="family_key", how="inner"
     )
+    if live is not None and not live.empty:
+        pooled = _apply_live(pooled, live)
     for col in ("yhat", "yhat_lower", "yhat_upper"):
         if col in pooled.columns:
             pooled[col] = (pooled[col] * pooled["split_ratio"]).round(2)
@@ -793,6 +809,26 @@ def split_forecast(
         f"{is_pooled.sum():,}", f"{len(pooled):,}", f"{len(singles):,}", basis,
     )
     return result
+
+
+def _apply_live(pooled: pd.DataFrame, live: pd.DataFrame) -> pd.DataFrame:
+    """Zero codes outside their live months and rescale the rest, per family and month."""
+    out = pooled.merge(live, on="item_code", how="left")
+    ds = pd.to_datetime(out["ds"])
+    is_live = ~((out["live_from"].notna() & (ds < out["live_from"]))
+                | (out["live_to"].notna() & (ds > out["live_to"])))
+    cell = [out["family_key"], ds]
+    live_sum = (out["split_ratio"] * is_live).groupby(cell).transform("sum")
+    n_live = is_live.groupby(cell).transform("sum")
+    ratio = (out["split_ratio"] * is_live / live_sum).where(
+        live_sum > 0, is_live / n_live.where(n_live > 0))
+    # No live code at all in a month: keep the base split so no units are lost.
+    out["split_ratio"] = ratio.where(n_live > 0, out["split_ratio"])
+    out.loc[~is_live & (n_live > 0), "split_method"] = SPLIT_NOT_LIVE
+    if (n_live == 0).any():
+        logger.warning("Substitutions: %s family-month(s) with no live code; base split kept",
+                       out.loc[n_live == 0, ["family_key", "ds"]].drop_duplicates().shape[0])
+    return out.drop(columns=["live_from", "live_to"])
 
 
 def split_metrics(

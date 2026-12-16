@@ -39,7 +39,8 @@ OFFSETS_FROM_TEST_END = {
 }
 
 # Production windows (`main.py --production`). The models train right up to the
-# anchor and forecast the next six months; there is no held-out test window.
+# anchor and forecast the next 24 months (N-03; development runs stay at six);
+# there is no held-out test window.
 # Accuracy is tracked instead by scoring delivered batches against actuals as
 # they arrive (evaluation/delivered_accuracy.py).
 #
@@ -49,8 +50,13 @@ OFFSETS_FROM_TEST_END = {
 # ">= TEST_START and <= TEST_END" filter selects nothing with no special case.
 OFFSETS_PRODUCTION = {
     "TRAIN_END": 0, "TEST_START": 1, "TEST_END": 0,
-    "FORECAST_START": 1, "FORECAST_END": 6,
+    "FORECAST_START": 1, "FORECAST_END": 24,
 }
+
+# Rows with a horizon (months after the last training month) above this are
+# written with is_unvalidated = 1: months 13-24 cannot be back-tested on the
+# history we have (Q7, ASSUMED). Change it here only.
+UNVALIDATED_AFTER_HORIZON = 12
 
 
 def shift_month(ym: str, months: int) -> str:
@@ -219,9 +225,12 @@ CROSTON_MIN_OCCURRENCES = 10
 # The two windows behind model_routing.NAIVE_SHORT / NAIVE_LONG. Keyed by the
 # route label itself so a route string is the only thing a caller needs to carry
 # — models/naive_model.py looks the window up, it does not re-derive which is
-# which. Both come from analysis/croston_experiment.py Part A'; nothing here
-# re-decides them.
-NAIVE_WINDOW_MONTHS = {"Naive-3mo": 3, "Naive-12mo": 12}
+# which. The 12 comes from analysis/croston_experiment.py Part A'.
+#
+# The "Naive-3mo" route averages SIX months since 2026-12 (requirement N-02; the
+# back-test found 6 not clearly worse than 3). The label still says 3 because
+# dbo.vw_forecast_output_latest and queries.DELIVERED_FORECASTS list model names.
+NAIVE_WINDOW_MONTHS = {"Naive-3mo": 6, "Naive-12mo": 12}
 
 NAIVE_BAND_RATIOS = {"Naive-3mo": (0.13, 2.60), "Naive-12mo": (0.30, 3.48)}
 # Empirical, not modelled: (p10, p90) of actual_monthly_rate / forecast_level
@@ -233,6 +242,8 @@ NAIVE_BAND_RATIOS = {"Naive-3mo": (0.13, 2.60), "Naive-12mo": (0.30, 3.48)}
 # this population, not a data gap to paper over). p10/p90 chosen over
 # p25/p75 (too tight for how volatile this population actually is) and
 # p5/p95 (resting on ~3-4 folds at that tail — not enough to trust).
+# Naive-3mo's pair was measured on the 3-month average and has not been
+# recalibrated for the 6-month one.
 # Naive-12mo's band is the thinner of the two: only 12 of its 22 routed
 # items had standalone fold data at all (the other 10 are pooled families
 # the experiment never tested) — treat this band as the weaker-evidence one
@@ -259,6 +270,56 @@ PILOT_RATING = "A"
 # code, but all carry channel = 'Amazon' from the Territory table.
 # Phase 2 will replace this signal with Vendor Central sell-out data.
 AMAZON_CHANNELS: list[str] = ["Amazon"]
+
+# ── Channel tag on history (Step S5a, N-05) ───────────────────────────────────
+# Every channel rule lives here; preprocessing/channel.py only applies them.
+# ASSUMED Q2 and PROVISIONAL E1 (not confirmed by Benjamin). Order:
+#   1. Amazon: CUSTOMERS.CHANNEL in AMAZON_CHANNELS, exactly today's exclusion.
+#   2. Intercompany: CUSTOMERS.SECTOR in INTERCOMPANY_SECTORS. Tagged only; the
+#      forecast still trains on these units.
+#   3. Website: the rep's Territory.Channel in WEBSITE_TERRITORY_CHANNELS
+#      ("Daylight Website ..." territories, including House USA).
+#   4. B2B: the rep's Territory.Channel in B2B_TERRITORY_CHANNELS. Exhibition and
+#      B2C customers follow their rep, so they land here.
+#   5. Anything else is Unclear, with a reason, and never guessed.
+# The rep is the customer's CURRENT rep (CUSTOMERS.BDM, as in Q12). Customers
+# with no CUSTOMERS record use the rep on the invoice line instead; an Amazon
+# invoice rep does not make them Amazon (they become Unclear).
+INTERCOMPANY_SECTORS: list[str] = ["INT"]
+WEBSITE_TERRITORY_CHANNELS: list[str] = ["Web"]
+B2B_TERRITORY_CHANNELS: list[str] = ["B2B"]
+
+# ── Forecast per channel (Step S5b, N-05) ─────────────────────────────────────
+# Q15 ASSUMED: leave intercompany history out of what the models train on. Off
+# keeps yhat exactly as before; switching it on changes yhat for items with
+# intercompany sales. Its production default is a release decision.
+EXCLUDE_INTERCOMPANY_FROM_TRAINING: bool = False
+# Q14 ASSUMED: Website = all-channel yhat x Website share; B2B = the rest. Share
+# over the last WEBSITE_SHARE_MONTHS to TRAIN_END, Website / (B2B + Website):
+#   1. the item's own, if it sold on the Website in at least
+#      WEBSITE_OWN_MIN_MONTHS of the last WEBSITE_OWN_LOOKBACK_MONTHS;
+#   2. else its product family's, if the family sold on the Website;
+#   3. else the overall share.
+# Retired codes count toward their family's share, not a successor's own.
+WEBSITE_SHARE_MONTHS: int = 12
+WEBSITE_OWN_MIN_MONTHS: int = 6
+WEBSITE_OWN_LOOKBACK_MONTHS: int = 24
+
+# ── EU B2B Southern/Northern split (Step S11, E-01) ───────────────────────────
+# Q19 ASSUMED: the B2B forecast of each EU item is split by share into Southern,
+# Northern and Other (not modelled separately), with the Website share rule and
+# its three constants above, applied to EU B2B units. Q11 ASSUMED: EU = items
+# with these prefixes. Q12 ASSUMED: the group is the Territory group of the
+# customer's current rep (the invoice rep for customers with no CUSTOMERS
+# record). A Territory group in neither list goes to Other, is warned about and
+# listed in group_issues.csv.
+CHANNEL_GROUP_ITEM_PREFIXES: tuple[str, ...] = ("E",)
+CHANNEL_GROUP_OF_TERRITORY: dict[str, str] = {"Southern Europe": "Southern",
+                                              "Northern Europe": "Northern"}
+CHANNEL_GROUP_KNOWN_OTHER_TERRITORIES: list[str] = [
+    "UK& IE", "Rest of the world", "House Account", "North America",
+    "SALES-REBECCA",            # Australia (Company AUS)
+    "Daylight Website USA"]
 
 # ── Channel-mismatch exclusion ────────────────────────────────────────────────
 # Some items' real demand has migrated almost entirely into the channel this
@@ -311,6 +372,35 @@ BENCHMARK_END   = "2026-08"
 # overwhelmingly AU A-prefix SKUs) are tagged with FAMILY_UNKNOWN rather than
 # dropped or guessed, so the gap stays visible in every output artifact.
 FAMILY_UNKNOWN = "Unknown"
+
+# ── Colour-variant groups (Step S6, N-04; Q5 ASSUMED) ─────────────────────────
+# One CSV: group_id,item_code,colour,basis,confidence. Committed with a header
+# only, so production pools no colours until a confirmed list replaces it.
+COLOUR_GROUPS_PATH = Path(__file__).parent / "data" / "colour_groups.csv"
+
+# ── Launches (Step S8; N-06, X-01, X-02; Q8, Q9 ASSUMED) ──────────────────────
+# One CSV: launch_name,item_code,channel,location,year_month,units,notes.
+# Committed with a header only: production writes no launch rows until it is filled.
+LAUNCHES_PATH = Path(__file__).parent / "data" / "launches.csv"
+# Location = SKU-prefix region (Q9). A launch line's location must equal it.
+SKU_PREFIX_LOCATIONS = {"D": "UK", "E": "EU", "U": "US", "A": "AU"}
+
+# ── Promotions (Step S10; N-06 promotion/push layer; Q4, Q18 ASSUMED) ─────────
+# One CSV: item_code,channel,location,year_month,units,notes. Units are extra on
+# top of the baseline. Committed with a header only: no promotion rows until filled.
+PROMOTIONS_PATH = Path(__file__).parent / "data" / "promotions.csv"
+
+# ── Substitutions (Step S9, X-03; Q8 and Q17 ASSUMED) ─────────────────────────
+# One CSV: old_item_code,new_item_code,takeover_month,old_last_month,notes. Lines add
+# pairs to dbo.product_successor_map. Committed with a header only: no change.
+SUBSTITUTIONS_PATH = Path(__file__).parent / "data" / "substitutions.csv"
+
+# ── What --write-db writes (Step S5c-A; N-05, N-06, E-01) ─────────────────────
+# False: one ALL row per item and month, as before. True: channel rows only (B2B,
+# Website, EU Southern/Northern/Other, launch and promotion rows), never ALL rows
+# (E13); the old view adds them up again. Needs every forecast_output migration.
+# Its production default is a release decision.
+WRITE_CHANNEL_ROWS: bool = False
 
 # FORECAST_OUTPUT_DIR (env) lets a scheduled run write each cycle's CSVs to its
 # own folder (run_forecast_cycle.sh does this); unset = ./output as before.

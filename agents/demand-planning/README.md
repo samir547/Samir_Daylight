@@ -1,8 +1,9 @@
 # Demand Planning Agent — Monthly Item Forecast
 
 Forecasts monthly unit demand for **The Daylight Company** (UK lighting
-manufacturer: lamps, magnifiers, therapy lights) at **item-code** grain, six
-months ahead, and writes the result to Azure SQL for Power BI.
+manufacturer: lamps, magnifiers, therapy lights) at **item-code** grain, 24
+months ahead (months 13-24 flagged unvalidated), split into B2B and Website, and
+writes the result to Azure SQL for Power BI.
 
 It is a hybrid forecaster: each item is classified by its demand pattern and
 routed to the model that suits it (Facebook Prophet, or one of two trailing
@@ -21,12 +22,13 @@ by design, and the reason is recorded.
 | | |
 |---|---|
 | **Scope** | Non-Amazon sales (direct / wholesale / distributor channels). **Amazon is excluded** — see [Scope and caveats](#scope-and-caveats). |
-| **Grain / horizon** | One forecast per `item_code` per month, 6 months ahead (BDM is *not* a modelling dimension) |
+| **Grain / horizon** | One forecast per `item_code` per month, 24 months ahead in production (months 13-24 flagged `is_unvalidated`); development runs stay at 6. BDM is *not* a modelling dimension |
+| **Channels and layers** | The item forecast is split by share into B2B and Website, and EU (E-prefix) B2B into Southern / Northern / Other. Launch and promotion layers come from input files (empty by default). See [Channels, groups and layers](#3c-channels-groups-layers-and-input-files) |
 | **History used** | Jan 2018 onward, monthly |
-| **Models** | Prophet (Smooth / Erratic demand with ≥ 24 months history) · Naive-3mo and Naive-12mo trailing averages (Lumpy / Intermittent demand) · *Blocked* (no forecast) |
-| **Latest run** (anchor month 2026-09) | 202 items forecast (Prophet 154 · Naive-3mo 23 · Naive-12mo 25); 64 of 266 routed items blocked (24%) |
+| **Models** | Prophet (Smooth / Erratic demand with ≥ 24 months history) · Naive-3mo (now a 6-month average) and Naive-12mo trailing averages (Lumpy / Intermittent demand) · *Blocked* (no forecast) |
+| **Latest run** (anchor month 2026-11, S12 acceptance run) | 217 items forecast (Prophet 162 · Naive-3mo 23 · Naive-12mo 32); 55 of 272 routed items blocked (20%) |
 | **Source of truth** | `dbo.forecast_training_data` (rebuilt from `dbo.INVOICES_TEMP` by this repo) |
-| **Destination** | `dbo.forecast_output`, view `dbo.vw_forecast_output_latest` → Power BI; `dbo.forecast_delivered_accuracy` for tracking accuracy. `dbo.forecast_accuracy` is development history only |
+| **Destination** | `dbo.forecast_output`, view `dbo.vw_forecast_output_latest` (first 6 months, one row per item and month) → Power BI; `dbo.vw_forecast_output_detail` (all 24 months, channel, group, layer); `dbo.forecast_delivered_accuracy` for tracking accuracy. `dbo.forecast_accuracy` is development history only |
 | **Runs** | Monthly, unattended, via `run_forecast_cycle.sh` (Linux VM + cron) |
 | **Stack** | Python 3.10+, Prophet, pandas, SQLAlchemy + pyodbc, Azure SQL |
 
@@ -51,7 +53,7 @@ caveats: [`HOW_IT_WORKS.md`](HOW_IT_WORKS.md#7-evaluation).
   pipeline's actuals and forecasts do not. Do not read the BDM win-rates in
   `benchmark_comparison.csv` as a verdict. The prior-year comparison *is*
   like-for-like. See [open issues](HOW_IT_WORKS.md#9-open-issues-and-challenges).
-- **~24% of routed items get no forecast** (retired, too little history, too few
+- **About 20% of routed items get no forecast** (retired, too little history, too few
   sales events, or demand that has moved to Amazon). They are listed with the
   reason, not silently dropped.
 
@@ -123,7 +125,7 @@ Offline runs (`--cached`) never touch the database.
 | Setting | Value | Meaning |
 |---|---|---|
 | `TEST_END` | hand-set fallback anchor | The *fallback* window for development runs **without** `--auto-window`. All other window constants are offsets from it. `--auto-window` overrides it in memory from the data; `--production` ignores it |
-| `TRAIN_END` / `TEST_START` / `FORECAST_START` / `FORECAST_END` | Development: `TEST_END` −6 / −5 / +1 / +6. Production: 0 / +1 / +1 / +6 | Derived — never edit directly. `OFFSETS_FROM_TEST_END` and `OFFSETS_PRODUCTION` hold the two layouts |
+| `TRAIN_END` / `TEST_START` / `FORECAST_START` / `FORECAST_END` | Development: `TEST_END` −6 / −5 / +1 / +6. Production: 0 / +1 / +1 / +24 | Derived — never edit directly. `OFFSETS_FROM_TEST_END` and `OFFSETS_PRODUCTION` hold the two layouts |
 | `TRAIN_START` | `2018-01` | |
 | `GROUP_COLS` | `["item_code"]` | Modelling grain |
 | `MIN_TRAIN_MONTHS` | `24` | Calendar months of history Prophet needs (two yearly cycles) |
@@ -132,10 +134,29 @@ Offline runs (`--cached`) never touch the database.
 | `PROPHET_PARAMS` | `yearly_seasonality=3`, multiplicative, `changepoint_prior_scale=0.05`, `seasonality_prior_scale=10`, `interval_width=0.95` | Each deviation from Prophet defaults is justified with evidence in the file's comments |
 | `CHANGEPOINT_PRIOR_KNOWN_CHANGEOVER` | `0.25` | Looser trend prior for pooled families with a confirmed changeover date |
 | `SB_ADI_THRESHOLD` / `SB_CV2_THRESHOLD` | `1.32` / `0.49` | Standard Syntetos-Boylan cut-offs |
-| `NAIVE_WINDOW_MONTHS` / `NAIVE_BAND_RATIOS` | 3 and 12 / empirical p10–p90 ratios | Naive routes |
+| `NAIVE_WINDOW_MONTHS` / `NAIVE_BAND_RATIOS` | 6 and 12 / empirical p10–p90 ratios | Naive routes. The route labelled `Naive-3mo` averages 6 months |
 | `AMAZON_CHANNELS` | `["Amazon"]` | Channel values excluded from training |
 | `CHANNEL_MISMATCH_*` | ≥ 90% Amazon share, < 60 non-Amazon units/yr, ≥ 300 total units/yr | Items whose demand has migrated to Amazon get no forecast |
 | `BENCHMARK_START` / `BENCHMARK_END` | static default; rolled by `--auto-window` | Window over which the BDM comparison is scored |
+| `UNVALIDATED_AFTER_HORIZON` | `12` | Rows with a higher horizon are written with `is_unvalidated = 1` (they cannot be back-tested) |
+
+### 3c. Channels, groups, layers and input files
+
+All of these are built and tested. Each is either a share split that only adds rows to files, or is **off / empty by default**, so the item forecast itself is unchanged until someone switches it on. Rules marked ASSUMED in the code wait for the business to confirm them.
+
+| Setting / file | Default | What it does |
+|---|---|---|
+| `INTERCOMPANY_SECTORS`, `WEBSITE_TERRITORY_CHANNELS`, `B2B_TERRITORY_CHANNELS` | `INT` / `Web` / `B2B` | Tag each history row by channel: Amazon (`CUSTOMERS.CHANNEL`, unchanged), Intercompany (`CUSTOMERS.SECTOR`), else the Territory channel of the customer's current rep (the invoice rep if the customer has no `CUSTOMERS` record). Anything else is Unclear and listed |
+| `WEBSITE_SHARE_MONTHS` / `WEBSITE_OWN_MIN_MONTHS` / `WEBSITE_OWN_LOOKBACK_MONTHS` | `12` / `6` / `24` | Website forecast = item forecast × Website share (own share if Website sales in 6 of the last 24 months, else product family, else overall, over the last 12 months); B2B = the rest. Always written to `channel_forecast.csv` |
+| `CHANNEL_GROUP_ITEM_PREFIXES`, `CHANNEL_GROUP_OF_TERRITORY` | `("E",)` / Southern Europe, Northern Europe | EU B2B forecast split by the same share rule into Southern / Northern / Other, by the rep's Territory group |
+| `EXCLUDE_INTERCOMPANY_FROM_TRAINING` | `False` | On: intercompany history is left out of what the models train on, which changes yhat for items with intercompany sales |
+| `WRITE_CHANNEL_ROWS` | `False` | Off: `--write-db` writes one ALL row per item and month, as before. On: it writes B2B, Website, EU group, launch and promotion rows instead (never both); the old view adds them back up |
+| `data/colour_groups.csv` | header only | Colour variants listed here are forecast once as a group and split back by share |
+| `data/launches.csv` | header only | Launch layer: new-product lines (positive) and cannibalisation lines (negative) under a launch name, per channel, location and month |
+| `data/promotions.csv` | header only | Promotion layer: extra units on top of the baseline, per item, channel, location and month |
+| `data/substitutions.csv` | header only | Old → new code takeovers added to the successor map, with takeover month, overlap and chains |
+
+A malformed input file stops the run with exit 2 before any data is loaded. Problems in a well-formed file are warnings, listed in the run's `*_issues.csv` files.
 
 ## 4. Running
 
@@ -152,8 +173,9 @@ It does exactly three things, in order:
 2. `python -m evaluation.delivered_accuracy` — scores earlier delivered batches
    against the refreshed actuals. A failure logs a warning and the cycle continues.
 3. `python main.py --production --write-db` — trains every model to the latest
-   complete, fully elapsed month, forecasts the next six months and appends the
-   result to `dbo.forecast_output`. There is no test window and no BDM benchmark.
+   complete, fully elapsed month, forecasts the next 24 months and appends the
+   result to `dbo.forecast_output` (one ALL row per item and month unless
+   `WRITE_CHANNEL_ROWS` is on). There is no test window and no BDM benchmark.
 
 Each run keeps its CSVs in `output/runs/<timestamp>/` and its console log in
 `logs/cycle_<date>.log`.
@@ -162,7 +184,7 @@ Each run keeps its CSVs in `output/runs/<timestamp>/` and its console log in
 |---|---|---|
 | `0` | Cycle complete | — |
 | `1` | A step failed (DB error, exception) | Read the log; nothing partial is written (the DB write is one transaction) |
-| `2` | Bad flag combination | `--write-db` is refused together with `--item`, `--cached` or `--pilot` so a partial run can never be published. Also `--force` without `--write-db`, and `--require-roll` with `--production` |
+| `2` | Bad flag combination or bad input file | `--write-db` is refused together with `--item`, `--cached` or `--pilot` so a partial run can never be published. Also `--force` without `--write-db`, `--require-roll` with `--production`, and a malformed `data/*.csv` input file (nothing is loaded) |
 | `3` | Nothing new to publish: no month is complete and fully elapsed, or the latest batch already covers this first forecast month | Normal if the source table has not been refreshed yet; nothing forecast, nothing written. To publish anyway, run `python main.py --production --write-db --force` |
 
 Example crontab (06:30 on the 5th, after the upstream invoice refresh finishes —
@@ -177,7 +199,11 @@ MAILTO=you@example.com
 
 1. Confirm `INVOICES_TEMP` has been refreshed for the closed month.
 2. Bump `ACTIVE_SINCE` in `config.py` (≈ 14 months before the new anchor).
-3. After the run: check the exit code, then run
+3. Before the run: update `data/launches.csv`, `data/promotions.csv` and
+   `data/substitutions.csv` if the business has supplied lines (header only = none).
+4. After the run: check the exit code, read `launch_issues.csv`,
+   `promotion_issues.csv`, `substitution_issues.csv`, `group_issues.csv` and
+   `colour_group_issues.csv` in the run folder (warnings, not stops), then run
    `database/diagnostics/forecast_output_checks.sql` in SSMS.
 
 **Quarterly:** run a development cycle without publishing, to refresh the held-out
@@ -208,7 +234,7 @@ python -m analysis.window_proposal      # show the window --auto-window would ch
 
 | Flag | Effect |
 |---|---|
-| `--production` | Train to the anchor, forecast the next six months, skip the test window, benchmark and metrics. Implies `--auto-window` but has no static fallback: exit 3 if no month qualifies. Without this flag a run is a development run |
+| `--production` | Train to the anchor, forecast the next 24 months, skip the test window, benchmark and metrics. Implies `--auto-window` but has no static fallback: exit 3 if no month qualifies. Without this flag a run is a development run |
 | `--auto-window` | Development: derive TRAIN/TEST/FORECAST (and benchmark window) from the newest complete month |
 | `--require-roll` | Development, with `--auto-window`: exit 3 instead of re-forecasting if the window did not move |
 | `--write-db` | Append to `dbo.forecast_output`, plus `dbo.forecast_accuracy` for development runs (one transaction, schema-checked first). Exits 3 first if the latest batch already starts at this run's first forecast month or later |
@@ -221,15 +247,22 @@ python -m analysis.window_proposal      # show the window --auto-window would ch
 ### 4c. First DB publish / schema changes
 
 `--write-db` creates the output tables if missing, then checks that existing
-tables have exactly the expected columns. If an older version of
-`dbo.forecast_output` or `dbo.forecast_accuracy` exists with different columns,
-the check fails with the offending column names — **drop the old tables once**
-and rerun (they are recreated). Those two tables are the only ones application
-code creates. Everything newer is applied by hand, once, in SSMS:
+tables have every column the writer needs. A missing column stops the write
+with the column names and nothing is written; extra columns are only logged.
+Those two tables are the only ones application code creates. Everything else is
+applied by hand, once, in SSMS. Existing tables get new columns from
+`database/migrations/` (ADD COLUMN only, safe to run twice):
 
-- `database/views/vw_forecast_output_latest.sql`
-- `database/tables/forecast_delivered_accuracy.sql`
-- `database/views/vw_forecast_delivered_accuracy.sql`
+1. `database/migrations/2026-12-12_forecast_output_horizon.sql` (horizon, is_unvalidated)
+2. `database/migrations/2026-12-13_forecast_output_channel.sql` (channel, location)
+3. `database/migrations/2026-12-13_forecast_output_layer.sql` (layer, launch_name)
+4. `database/migrations/2026-12-13_forecast_output_channel_group.sql` (channel_group)
+5. `database/views/vw_forecast_output_detail.sql`, then `database/views/vw_forecast_output_latest.sql`
+6. `database/tables/forecast_delivered_accuracy.sql`, then `database/views/vw_forecast_delivered_accuracy.sql`
+7. `database/migrations/2026-12-11_forecast_backtest.sql`, then `database/views/vw_forecast_accuracy_by_lag.sql`
+
+Run 1 to 4 before deploying code that writes the new columns. Each file's header
+names what it needs first.
 
 If the accuracy table is missing, the scoring step warns and the forecast still runs.
 
@@ -243,7 +276,13 @@ development run folder.
 
 | File | Contents |
 |---|---|
-| `forecast_<start>_<end>.csv` | The forward forecast: `ds, yhat, yhat_lower, yhat_upper, item_code, model, family_key, split_method, split_ratio, ratio_basis, family`. File name derives from the window, so it cannot go stale. |
+| `forecast_<start>_<end>.csv` | The forward forecast, one row per item and month (all channels): `ds, yhat, yhat_lower, yhat_upper, item_code, model, family_key, split_method, split_ratio, ratio_basis, family, horizon, is_unvalidated`. File name derives from the window, so it cannot go stale. |
+| `channel_forecast.csv` | The same forecast split into B2B and Website rows (EU B2B into Southern / Northern / Other), adding up to the item row; plus `website_share`, `share_level`, `channel`, `location`, `channel_group` |
+| `channel_shares.csv`, `channel_group_shares.csv` | The Website share and EU group shares per item, and which level (own, family, overall) they came from |
+| `channel_history.csv`, `channel_summary.csv` | History tagged by channel (with rep and reason), and units per year and channel |
+| `launch_forecast.csv`, `promotion_forecast.csv` | Launch and promotion layer rows from the input files (empty by default) |
+| `launch_issues.csv`, `promotion_issues.csv`, `substitution_issues.csv`, `group_issues.csv`, `colour_group_issues.csv` | Input lines or history rows that could not be used as given, with the reason. Warnings, not stops |
+| `colour_split_ratios.csv` | How colour-group forecasts were split back to item codes (empty by default) |
 | `test_validation.csv` | Same shape plus `actual` for the held-out test window |
 | `model_metrics.csv` | Per-item MAE / RMSE / MAPE / WAPE / bias, `n_train_months`, `n_test_months`, `changepoint_segment`. **Prophet items only** |
 | `benchmark_comparison.csv` | Model vs BDM vs prior-year per item-month, with `winner`. *BDM side includes Amazon — see caveats* |
@@ -254,7 +293,7 @@ development run folder.
 | `excluded_amazon_rows.csv` | Amazon rows removed from training (audit) |
 | `region_ambiguity_log.csv` | (item, BDM) pairs that mapped to several regions and were collapsed (written by `database/build_training_data.py`) |
 | `unmatched_family_log.csv` | In-scope items with no Product Family |
-| `raw_data.csv`, `bdm_forecasts.csv`, `active_products.csv`, `master_product.csv`, `successor_map.csv` | Cached inputs used by `--cached` |
+| `raw_data.csv`, `bdm_forecasts.csv`, `active_products.csv`, `master_product.csv`, `successor_map.csv`, `territory.csv`, `customer_extras.csv` | Cached inputs used by `--cached`. The last two are read-only lookups for the channel tag (customer sector and invoice rep) |
 
 ### 5b. Database objects
 
@@ -263,14 +302,17 @@ development run folder.
 | `dbo.INVOICES_TEMP` | Source invoice lines. **`Date` is a string** (parsed in the build) |
 | `dbo.forecast_training_data` | Item × BDM × Region × Month, rebuilt by `build_training_data.py` (DROP + SELECT INTO) |
 | `dbo.BDM` | Manual BDM forecasts (wide Jan–Dec → one row per month); also the active-product list and region authority |
-| `dbo.CUSTOMERS`, `dbo.Territory` | BDM attribution and channel |
+| `dbo.CUSTOMERS`, `dbo.Territory` | BDM attribution. Amazon is `CUSTOMERS.CHANNEL`; intercompany is `CUSTOMERS.SECTOR`; B2B and Website come from the `Territory.Channel` of the customer's rep |
 | `dbo.product_successor_map`, `dbo.product_successor_review` | Retired → successor code pairings and confirmed changeover dates |
 | `dbo.[MASTER RODUCT TABLE]` | Product Family (**the table name has a typo in the live database; code uses it as is**) |
-| `dbo.forecast_output` | **Append-only**; columns `item_code, family, year_month, yhat, yhat_lower, yhat_upper, model, run_kind, run_date` |
+| `dbo.forecast_output` | **Append-only**; columns `item_code, family, year_month, yhat, yhat_lower, yhat_upper, model, run_kind, run_date, horizon, is_unvalidated, channel, channel_group, location, layer, launch_name`. A batch holds ALL rows or channel rows, never both; a total across layers is never stored |
 | `dbo.forecast_accuracy` | **Append-only, development runs only**; `item_code, family, model, mae, rmse, mape_pct, n_train_months, n_test_months, run_date`. Production stops writing here, so its rows are the history of the held-out test windows |
 | `dbo.forecast_delivered_accuracy` | Delivered batches scored against the latest actuals, one row per batch, item and month. Rebuilt in full each cycle |
 | `dbo.vw_forecast_delivered_accuracy` | WAPE and bias per batch and month, at item and successor-family grain, complete months only |
-| `dbo.vw_forecast_output_latest` | Rows of the newest `run_date` for the three delivered models. **This is what Power BI reads** ("Forecast Qty (Prophet)", Global – Demand Planning page) |
+| `dbo.vw_forecast_output_latest` | The newest `run_date`, first 6 months only, one row per item and month: channel, group and layer rows are summed back up, so its 9 columns are unchanged. **This is what Power BI reads** ("Forecast Qty (Prophet)", Global – Demand Planning page) |
+| `dbo.vw_forecast_output_detail` | The newest `run_date`, all 24 months, with horizon, is_unvalidated, channel, channel_group, location (SKU prefix if not stored) and layer |
+| `dbo.forecast_backtest` | Back-test forecast against actual per origin, item and month (loaded by `python -m evaluation.backtest_capture RUN_DIR --write-backtest`) |
+| `dbo.vw_forecast_accuracy_by_lag` | Accuracy by how long before the sale the forecast was made: horizon 2 = "1 month before", horizon 6 = "5 months before" (the main KPI), for delivered batches and back-tests |
 
 Because `forecast_output` is append-only and the view takes `MAX(run_date)`, **a
 bad batch becomes "the current forecast" immediately.** To roll back, delete
@@ -291,8 +333,12 @@ was a development batch. The next scoring step drops it from
   routes it is a fixed empirical band (p10/p90 ratios), *not* a model-derived
   prediction interval.
 - **`n_test_months`** — a MAPE built from 1–3 months is weak evidence.
-- **`horizon`** (delivered accuracy) — months from the last training month to the
-  scored month: 1–6 for production batches, 7–12 for development batches.
+- **`horizon`** — months from the last training month to the forecast month: 1–24
+  in production batches (1–6 before the 24-month change), 7–12 in development batches.
+- **`is_unvalidated`** — 1 for horizons 13–24: no back-test covers them.
+- **`channel` / `channel_group` / `layer`** — ALL, or B2B / Website; Southern /
+  Northern / Other on EU B2B rows; baseline, launch or promotion. Website and EU
+  group numbers are shares of the item forecast, not separate models.
 - **`ratio_basis`** — `forward` for pooled-family items split back to item codes
   using the freshest sales mix; `na` otherwise.
 
@@ -307,11 +353,15 @@ agents/demand-planning/
 ├── tests/                        # pytest unit tests; no database or Prophet fit needed
 ├── data/
 │   ├── queries.py                # SQL as named constants
-│   └── loader.py                 # connection, loading, schema-checked transactional write
+│   ├── loader.py                 # connection, loading, schema-checked transactional write
+│   └── colour_groups.csv, launches.csv, promotions.csv, substitutions.csv   # input files (header only)
 ├── preprocessing/
 │   ├── prepare.py                # aggregation to item × month
 │   ├── scope.py                  # active / forecastable / Amazon / channel-mismatch filters
+│   ├── channel.py                # channel tag on history; B2B/Website and EU group shares
 │   ├── family_pool.py            # successor-family pooling and split-back
+│   ├── colour_pool.py            # colour-variant groups (data/colour_groups.csv)
+│   ├── launches.py, promotions.py, substitutions.py   # the three input files
 │   ├── family.py                 # Product Family reporting tag (unrelated to successor families)
 │   ├── demand_classification.py  # Syntetos-Boylan classification
 │   ├── model_routing.py          # the routing ladder (Prophet / Naive / Blocked)
@@ -323,6 +373,7 @@ agents/demand-planning/
 │   ├── metrics.py                # MAE / RMSE / MAPE / WAPE / bias
 │   ├── benchmark.py              # model vs BDM vs prior-year
 │   ├── delivered_accuracy.py     # scores delivered batches against the latest actuals
+│   ├── backtest_capture.py       # back-test rows per origin and horizon
 │   └── plots.py
 ├── analysis/                     # window selection, completeness, diagnostics, experiments
 ├── database/
@@ -336,8 +387,10 @@ config and write no database rows). `month_completeness.py` and
 `window_proposal.py` are the exceptions in that **production calls them**.
 Several experiment scripts read cached CSVs from `output/` and document their
 conclusions in their own docstrings. `tests/` covers window derivation, the
-calendar gate, the duplicate-batch check and delivered scoring. The modelling
-itself is not unit-tested; it rests on the experiments, run-to-run reconciliation
+calendar gate, the duplicate-batch check, delivered scoring, accuracy by lag,
+back-test capture, the 24-month horizon, the naive window, the channel tag and
+split, EU groups, colour groups, launches, promotions, substitutions and channel
+batch writing. The Prophet and naive modelling itself is not unit-tested; it rests on the experiments, run-to-run reconciliation
 checks and manual review (see open issues).
 
 ## 8. Troubleshooting
@@ -350,7 +403,7 @@ checks and manual review (see open issues).
 | `ModuleNotFoundError: sqlalchemy` | Wrong Python — activate the venv first (`source venv/bin/activate`) |
 | Exit code 3 | Nothing new to publish. Check that `INVOICES_TEMP` was refreshed and that the build step ran. The log says whether no month qualified or the batch already exists |
 | Exit code 2 | `--write-db` used with `--item/--cached/--pilot`, `--force` without `--write-db`, `--require-roll` without `--auto-window`, or `--require-roll` with `--production` |
-| Schema check fails on `forecast_output` | Old table layout — drop it once (see 4c) |
+| Schema check fails on `forecast_output` ("missing column(s)") | Run the `database/migrations/` files in order (see 4c). Nothing was written |
 | `model_metrics.csv not found` warning from model routing | Diagnostic only. Occurs because each cycle writes to a fresh run folder, and production runs do not write that file; it only affects the "currently fitted" cross-check column |
 | Prophet install fails | Install a C++ toolchain, or use conda-forge |
 | Convergence warnings | Usually harmless; suppressed by default |

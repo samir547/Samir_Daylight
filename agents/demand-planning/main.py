@@ -18,7 +18,7 @@ Usage:
                                     # run_forecast_cycle.sh calls.
     python main.py --production --write-db
                                     # production cycle: train to the latest complete,
-                                    # fully elapsed month, forecast the next six, and
+                                    # fully elapsed month, forecast the next 24, and
                                     # skip the test window, BDM benchmark and metrics.
                                     # What run_forecast_cycle.sh calls.
     python main.py --cached --item A25090 --plots
@@ -58,7 +58,8 @@ import pandas as pd
 import config
 from data import loader
 from preprocessing import (
-    prepare, scope, family, family_pool, demand_classification, model_routing
+    prepare, scope, family, family_pool, demand_classification, model_routing, channel,
+    colour_pool, launches, promotions, substitutions,
 )
 from analysis.month_completeness import (
     latest_complete_month, latest_elapsed_complete_month,
@@ -354,6 +355,35 @@ def _fmt_ds(frame: pd.DataFrame) -> pd.DataFrame:
     return frame
 
 
+def add_horizon(forecast_df: pd.DataFrame) -> pd.DataFrame:
+    """Add horizon (months after config.TRAIN_END) and is_unvalidated.
+
+    Counted the same way as evaluation/delivered_accuracy.py counts it, so a row
+    written here and the same row scored later carry the same horizon.
+    """
+    out = forecast_df.copy()
+    sold = pd.to_datetime(out["ds"]).dt.to_period("M")
+    trained = pd.Period(config.TRAIN_END, freq="M")
+    out["horizon"] = [s.ordinal - trained.ordinal for s in sold]
+    out["is_unvalidated"] = out["horizon"] > config.UNVALIDATED_AFTER_HORIZON
+    return out
+
+
+def db_batch(forecast_df: pd.DataFrame,
+             channel_rows: list[pd.DataFrame]) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+    """What --write-db writes (Step S5c-A): (rows, the total they must add up to).
+
+    config.WRITE_CHANNEL_ROWS off: the ALL rows, no total. On: the channel, group,
+    launch and promotion rows, never the ALL rows (E13); the ALL rows are returned
+    as the total the baseline rows are checked against.
+    """
+    fc = forecast_df.assign(run_kind="forecast")
+    if not config.WRITE_CHANNEL_ROWS or fc.empty:
+        return fc, None
+    rows = pd.concat([f for f in channel_rows if not f.empty], ignore_index=True)
+    return rows.assign(run_kind="forecast"), fc
+
+
 def main() -> int:
     args = parse_args()
 
@@ -389,6 +419,17 @@ def main() -> int:
         )
         return 2
 
+    # Step S6 (N-04), S8 (launches) and S10 (promotions): a bad input file stops
+    # the run before any data load.
+    try:
+        colour_groups = colour_pool.read_groups(config.COLOUR_GROUPS_PATH)
+        launch_lines = launches.read_launches(config.LAUNCHES_PATH)
+        promo_lines = promotions.read_promotions(config.PROMOTIONS_PATH)
+        sub_lines = substitutions.read_substitutions(config.SUBSTITUTIONS_PATH)
+    except ValueError as err:
+        logger.error("%s. Stopping with exit 2: nothing was loaded or forecast.", err)
+        return 2
+
     config.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
     # ── 1–2. Load ─────────────────────────────────────────────────────────────
@@ -416,6 +457,15 @@ def main() -> int:
                 "forecast or written.", test_end_before,
             )
             return 3
+
+    # Step S8: the window is known only now (in --production it follows the data).
+    try:
+        launches.check_horizon(launch_lines, config.FORECAST_START, config.FORECAST_END)
+        promotions.check_horizon(promo_lines, config.FORECAST_START, config.FORECAST_END)
+        substitutions.check_against_map(sub_lines, successor)    # Step S9
+    except ValueError as err:
+        logger.error("%s. Stopping with exit 2: nothing was forecast or written.", err)
+        return 2
 
     # Every publish is checked, development runs included: whichever batch is
     # newest becomes the forecast in Power BI, so a re-run or an older window
@@ -468,12 +518,27 @@ def main() -> int:
         excluded_amazon.to_csv(excl_path, index=False)
         logger.info("Excluded Amazon rows → %s  (%s rows)", excl_path, f"{len(excluded_amazon):,}")
 
+    # ── 2c. Channel tag (Step S5a, N-05) ──────────────────────────────────────
+    # Tag only: written for review, not read by the forecast. Rules in config.py.
+    territory = _load_one(config.OUTPUT_DIR / "territory.csv", loader.load_territory,
+                          args.cached, "territory")
+    extras = _load_one(config.OUTPUT_DIR / "customer_extras.csv",
+                       loader.load_customer_extras, args.cached, "customer extras")
+    tagged = channel.tag_history(raw, excluded_amazon, territory, extras)
+    tagged.to_csv(config.OUTPUT_DIR / "channel_history.csv", index=False)
+    channel.summarise(tagged).to_csv(config.OUTPUT_DIR / "channel_summary.csv", index=False)
+    logger.info("Channel tag → channel_history.csv, channel_summary.csv | units by channel: %s",
+                tagged.groupby("channel")["units"].sum().round(0).to_dict())
+
     # ── 3. Prepare ────────────────────────────────────────────────────────────
     # `prepared` stays at item_code grain for the whole run: it is the prior-year
     # baseline's source in benchmark.build_comparison(), the per-code actuals
     # both test frames are backfilled from, and the source of the per-SKU split
     # ratios below. Pooling is applied to a copy of it, not to it.
     prepared = prepare.prepare(raw)
+    # Q15 (ASSUMED, Step S5b): one switch; off leaves the history as it was.
+    if config.EXCLUDE_INTERCOMPANY_FROM_TRAINING:
+        prepared = channel.drop_intercompany(prepared, tagged)
 
     # ── 3b. Successor-family pooling (detour around the per-item fit) ─────────
     # Retired codes and their successors are summed into one family series so a
@@ -483,8 +548,25 @@ def main() -> int:
     # extended (not rewritten) so scope.py needs no change — eligibility is
     # decided on each family's CURRENT codes, which are what active_products
     # actually lists.
-    families = family_pool.build_successor_families(successor)
-    pooled = family_pool.pool_for_training(prepared, families, active, bdm_df)
+    # Step S9 (X-03; Q8, Q17 ASSUMED): file pairs join the DB map; live old codes
+    # stay current. Empty file = no change.
+    successor_used, sub_issues = substitutions.merge_with_map(successor, sub_lines)
+    sub = substitutions.apply(family_pool.build_successor_families(successor_used),
+                              sub_lines, config.FORECAST_START)
+    sold = set(prepared.loc[prepared["y"] > 0, "item_code"].astype(str).str.strip())
+    pd.concat([sub_issues, substitutions.find_issues(sub_lines, sold, launch_lines)],
+              ignore_index=True).to_csv(config.OUTPUT_DIR / "substitution_issues.csv", index=False)
+    families = sub.families
+    # Step S6 (N-04, Q5 ASSUMED): colour groups join as extra families, so the
+    # steps below treat them like pooled successor families. Empty file = no change.
+    known = {str(c).strip() for frame in (prepared, active, master)
+             for c in frame["item_code"]}
+    colour = colour_pool.add_groups(families, colour_groups, active, known,
+                                    set(channel_mismatch_excluded))
+    colour.issues.to_csv(config.OUTPUT_DIR / "colour_group_issues.csv", index=False)
+    families = colour.families
+    pooled = family_pool.pool_for_training(prepared, families,
+                                           substitutions.active_with(active, sub), bdm_df)
 
     # Demand classification + model routing, computed HERE — before scope — because
     # step 4 below now uses the routing to keep Prophet away from the Naive-routed
@@ -503,7 +585,7 @@ def main() -> int:
         # no route depends on it, so a briefly stale file is a slightly
         # less useful diagnostic and never a wrong forecast.
         fitted_items=model_routing.fitted_items_from_metrics(config.OUTPUT_DIR),
-        successor_map=successor,
+        successor_map=successor_used,
     )
 
     # ── 4. Scope ──────────────────────────────────────────────────────────────
@@ -634,17 +716,24 @@ def main() -> int:
     # split peek at the answer and quietly flatter the test-window accuracy. The
     # forward forecast has no such constraint and uses the freshest mix
     # (`forward_ratio`). See family_pool.compute_split_ratios.
-    split_ratios = family_pool.compute_split_ratios(families, pooled.eligible, prepared)
+    successor_ratios = family_pool.compute_split_ratios(
+        families, pooled.eligible - colour.keys, prepared, split_start=sub.split_start)
+    colour_ratios = colour_pool.share_ratios(colour, pooled.eligible, prepared,
+                                             config.TRAIN_END)
+    colour_ratios.to_csv(config.OUTPUT_DIR / "colour_split_ratios.csv", index=False)
+    split_ratios = (successor_ratios if colour_ratios.empty else pd.concat(
+        [successor_ratios, colour_ratios[successor_ratios.columns]], ignore_index=True))
     test_df     = family_pool.split_forecast(test_df, families, split_ratios, prepared,
                                              basis=family_pool.BASIS_TEST)
     forecast_df = family_pool.split_forecast(forecast_df, families, split_ratios,
-                                             basis=family_pool.BASIS_FORWARD)
+                                             basis=family_pool.BASIS_FORWARD, live=sub.live)
     metrics_df  = family_pool.split_metrics(metrics_df, test_df, split_ratios,
                                             basis=family_pool.BASIS_TEST)
 
     ratio_path = config.OUTPUT_DIR / "successor_split_ratios.csv"
-    split_ratios.to_csv(ratio_path, index=False)
-    logger.info("Successor split ratios → %s  (%s rows)", ratio_path, f"{len(split_ratios):,}")
+    successor_ratios.to_csv(ratio_path, index=False)
+    logger.info("Successor split ratios → %s  (%s rows)", ratio_path,
+                f"{len(successor_ratios):,}")
 
     # ── 5b. Family enrichment (reporting tag) ─────────────────────────────────
     # Join Product Family onto every item-level output artifact. Unmatched
@@ -693,7 +782,7 @@ def main() -> int:
     # produced the number being split. Recomputing them here would risk two
     # different splits of the same family in one output file.
     naive_df = family_pool.split_forecast(naive_df, families, split_ratios,
-                                          basis=family_pool.BASIS_FORWARD)
+                                          basis=family_pool.BASIS_FORWARD, live=sub.live)
     naive_df = family.enrich(naive_df, family_map)
 
     # Same call, the OTHER basis — BASIS_TEST, because this frame gets scored
@@ -730,12 +819,14 @@ def main() -> int:
                 else benchmark.build_comparison(test_df, bdm_df, prepared, series_meta))
 
     # ── 7. Save outputs ───────────────────────────────────────────────────────
+    channel_rows: list[pd.DataFrame] = []      # written only with WRITE_CHANNEL_ROWS
     if not test_df.empty:
         path = config.OUTPUT_DIR / "test_validation.csv"
         _fmt_ds(test_df).to_csv(path, index=False)
         logger.info("Test validation  → %s", path)
 
     if not forecast_df.empty:
+        forecast_df = add_horizon(forecast_df)
         # Name derived from the window, not hard-coded: the constants roll
         # forward (analysis/window_proposal.py) and a file called
         # forecast_may_oct_2026.csv holding some other six months is worse than
@@ -743,6 +834,45 @@ def main() -> int:
         path = config.OUTPUT_DIR / forecast_filename()
         _fmt_ds(forecast_df).to_csv(path, index=False)
         logger.info("Forecast results → %s", path)
+
+        # Step S5b (N-05, Q14 ASSUMED): B2B and Website rows. Written to the
+        # database instead of the ALL rows only with WRITE_CHANNEL_ROWS (Step S5c-A).
+        shares = channel.website_shares(tagged, forecast_df["item_code"].unique(),
+                                        family_map, config.TRAIN_END)
+        shares.to_csv(config.OUTPUT_DIR / "channel_shares.csv", index=False)
+        by_channel = channel.split_by_channel(forecast_df, shares)
+        # Step S11 (E-01; Q11, Q12, Q19 ASSUMED): EU B2B rows split into Southern,
+        # Northern and Other by share. Launch and promotion checks below still read
+        # the B2B and Website rows before this split.
+        group_shares = channel.group_shares(tagged, forecast_df["item_code"].unique(),
+                                            family_map, config.TRAIN_END)
+        group_shares.to_csv(config.OUTPUT_DIR / "channel_group_shares.csv", index=False)
+        channel.group_issues(tagged).to_csv(config.OUTPUT_DIR / "group_issues.csv", index=False)
+        by_group = channel.split_by_group(by_channel, group_shares)
+        _fmt_ds(by_group).to_csv(config.OUTPUT_DIR / "channel_forecast.csv", index=False)
+        logger.info("Channel forecast → channel_forecast.csv | share levels: %s | EU group "
+                    "share levels: %s", shares["share_level"].value_counts().to_dict(),
+                    group_shares["share_level"].value_counts().to_dict())
+
+        # Step S8 (N-06, X-01, X-02; Q8 ASSUMED): launch rows from the file.
+        # Written to the database only in a channel batch (WRITE_CHANNEL_ROWS).
+        launch_df = add_horizon(launches.launch_rows(launch_lines, family_map))
+        _fmt_ds(launch_df).to_csv(config.OUTPUT_DIR / "launch_forecast.csv", index=False)
+        launches.find_issues(launch_lines, forecast_df, by_channel).to_csv(
+            config.OUTPUT_DIR / "launch_issues.csv", index=False)
+        logger.info("Launch rows → launch_forecast.csv (%s rows), issues → launch_issues.csv",
+                    len(launch_df))
+
+        # Step S10 (N-06; Q4, Q18 ASSUMED): promotion rows from the file, extra on
+        # top of the baseline. Written only in a channel batch, like launch rows.
+        promo_df = add_horizon(promotions.promotion_rows(promo_lines, family_map))
+        _fmt_ds(promo_df).to_csv(config.OUTPUT_DIR / "promotion_forecast.csv", index=False)
+        promotions.find_issues(promo_lines, by_channel, launch_lines).to_csv(
+            config.OUTPUT_DIR / "promotion_issues.csv", index=False)
+        logger.info("Promotion rows → promotion_forecast.csv (%s rows), issues → "
+                    "promotion_issues.csv", len(promo_df))
+        channel_rows = [by_group.assign(layer="baseline", launch_name=None),
+                        launch_df, promo_df]
 
     if not metrics_df.empty:
         path = config.OUTPUT_DIR / "model_metrics.csv"
@@ -758,9 +888,8 @@ def main() -> int:
         save_component_plots(models, config.OUTPUT_DIR / "plots")
 
     if args.write_db:
-        fc = forecast_df.copy()
-        fc["run_kind"] = "forecast"
-        loader.write_outputs(fc, metrics_df)
+        rows, total = db_batch(forecast_df, channel_rows)
+        loader.write_outputs(rows, metrics_df, stated_total=total)
 
     # ── 8. Console summary ────────────────────────────────────────────────────
     print_summary(metrics_df, forecast_df, bench_df)

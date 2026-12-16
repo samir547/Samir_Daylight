@@ -91,6 +91,48 @@ LEFT JOIN [dbo].[product_successor_review] r
        ON r.review_id = m.review_id
 """
 
+# ── Channel tag inputs (Step S5a, N-05), read-only ────────────────────────────
+# Rep -> Territory group and Territory.Channel. CUSTOMERS.BDM (bdm_name in the
+# training table) matches Territory.Department.
+TERRITORY = """
+SELECT BDM, Department, Territory, Company, Channel
+FROM [dbo].[Territory]
+"""
+
+# Customer-level detail the training table has summed away: SECTOR (for the
+# intercompany rule) and, for customers with no CUSTOMERS record, the rep on the
+# invoice line. The key columns and filters copy forecast_training_data.sql
+# exactly, so each line here falls inside one training row
+# (item_code, bdm_name, territory, channel, year_month).
+CUSTOMER_EXTRAS = """
+SELECT
+    TRIM(i.Item_Code)                         AS item_code,
+    COALESCE(c.BDM, 'Unattributed')           AS bdm_name,
+    c.TERRITORY                               AS territory,
+    c.CHANNEL                                 AS channel,
+    FORMAT(COALESCE(TRY_CONVERT(DATE, RIGHT(i.Date, 10), 103),
+                    TRY_CAST(RIGHT(i.Date, 10) AS DATE)), 'yyyy-MM') AS year_month,
+    i.Customer_No                             AS customer_no,
+    c.SECTOR                                  AS sector,
+    CASE WHEN c.ID IS NULL THEN 1 ELSE 0 END  AS no_record,
+    CASE WHEN c.ID IS NULL THEN i.Salesman END      AS invoice_rep_code,
+    CASE WHEN c.ID IS NULL THEN i.Salesman_Full END AS invoice_rep_name,
+    SUM(TRY_CAST(REPLACE(i.Qty, ',', '') AS DECIMAL(10,2))) AS units
+FROM [dbo].[INVOICES_TEMP] i
+LEFT JOIN [dbo].[CUSTOMERS] c ON i.Customer_No = c.ID
+WHERE i.Item_Code NOT IN ('DISCOUNT', 'Shipping Charge', 'SHIP')
+  AND TRY_CAST(REPLACE(i.Qty, ',', '') AS DECIMAL(10,2)) > 0
+  AND (LEFT(TRIM(i.Item_Code), 2) IN ('DN')
+    OR LEFT(TRIM(i.Item_Code), 1) IN ('A', 'D', 'E', 'U'))
+GROUP BY
+    TRIM(i.Item_Code), COALESCE(c.BDM, 'Unattributed'), c.TERRITORY, c.CHANNEL,
+    FORMAT(COALESCE(TRY_CONVERT(DATE, RIGHT(i.Date, 10), 103),
+                    TRY_CAST(RIGHT(i.Date, 10) AS DATE)), 'yyyy-MM'),
+    i.Customer_No, c.SECTOR, CASE WHEN c.ID IS NULL THEN 1 ELSE 0 END,
+    CASE WHEN c.ID IS NULL THEN i.Salesman END,
+    CASE WHEN c.ID IS NULL THEN i.Salesman_Full END
+"""
+
 # ── Duplicate-batch check (read-only) ─────────────────────────────────────────
 # The first forecast month of the newest batch is derived rather than stored, so
 # the check needs no schema change. Same MAX(run_date) rule as
@@ -107,10 +149,13 @@ WHERE run_date = (SELECT MAX(run_date) FROM dbo.forecast_output)
 
 # ── Delivered-forecast scoring (evaluation/delivered_accuracy.py) ─────────────
 # Same model filter as dbo.vw_forecast_output_latest: what the business received.
+# 'Launch' (Step S8) and 'Promotion' (S10) rows are written in channel batches (Step
+# S5c-A); the scorer adds every row of an item and month up before scoring. No layer
+# or channel column is read, so this runs before the forecast_output migrations.
 DELIVERED_FORECASTS = """
 SELECT item_code, family, year_month, yhat, yhat_lower, yhat_upper, model, run_date
 FROM dbo.forecast_output
-WHERE model IN ('Prophet', 'Naive-3mo', 'Naive-12mo')
+WHERE model IN ('Prophet', 'Naive-3mo', 'Naive-12mo', 'Launch', 'Promotion')
 """
 
 # Only development runs write to forecast_accuracy, so its run_dates identify them.
@@ -138,7 +183,14 @@ CREATE TABLE dbo.forecast_output (
     yhat_upper  DECIMAL(12, 2),
     model       NVARCHAR(20),
     run_kind    NVARCHAR(20),
-    run_date    DATETIME2
+    run_date    DATETIME2,
+    horizon     INT,
+    is_unvalidated BIT NOT NULL DEFAULT 0,
+    channel     NVARCHAR(20) NOT NULL DEFAULT 'ALL',
+    channel_group NVARCHAR(50) NULL,
+    location    NVARCHAR(20) NULL,
+    layer       NVARCHAR(20) NOT NULL DEFAULT 'baseline',
+    launch_name NVARCHAR(100) NULL
 )
 """
 
